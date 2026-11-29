@@ -16,7 +16,14 @@ public partial class MainWindow
     {
         var proxy=GetTelegramWebProxyUri();if(proxy is null)return new("telegram",ServiceHealthState.Partial,"Выборочный WARP недоступен; прямой резерв не включается",ContentConfirmed:false);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(8));
-        try{return await TelegramWarpProbe.CheckAsync(proxy,deadline.Token);}
+        try
+        {
+            if (!_proxyManager.IsOwnedPacApplied()) return new("telegram", ServiceHealthState.Partial, "Windows не использует PAC VortexPass", ContentConfirmed:false);
+            await _warpPac.VerifyPacAsync(deadline.Token);
+            return await TelegramWarpProbe.CheckAsync(proxy,deadline.Token);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or System.Net.Http.HttpRequestException)
+        { return new("telegram", ServiceHealthState.Partial, $"Ошибка локального маршрута Telegram Web: {ex.Message}", ContentConfirmed:false); }
         catch(OperationCanceledException)when(!token.IsCancellationRequested){return new("telegram",ServiceHealthState.Partial,"Проверка WARP не завершилась за 8 секунд",ContentConfirmed:false);}
     }
     private bool IsProxyOnlyProfile()
@@ -62,7 +69,7 @@ public partial class MainWindow
         foreach(var rule in rules)_settings.Warp.RouteProfiles.Add(new WarpRouteProfile
             {Id="connection-rule-"+rule.Id,Name=rule.Name,Kind="site",Enabled=true,Connection=rule.Connection,Domains=SiteRulePolicy.Domains(rule).ToList()});
         await SetWarpConnectedAsync(true,token,runDiagnostics:false);
-        if(_warpStatus.State!=WarpConnectionState.Connected)throw new InvalidOperationException("WARP для выбранных правил не подключился: "+_warpStatus.Detail);
+        if(_warpStatus.State!=WarpConnectionState.Connected)throw new WarpProxyUnavailableException(_warpStatus.Detail);
         if(_settings.Warp.RoutingMode=="full")await LogToUiAsync("info","Выбран системный WARP: туннель действует на весь компьютер; прямые правила не являются исключениями из него.");
     }
     private async Task RestoreConnectionWarpAsync(CancellationToken token=default)
@@ -145,7 +152,7 @@ public partial class MainWindow
                 new GameFilterSettings { SelectedGames = [.. profile.Games] }, null, null, profile.Tuning, advisorStrategy: chosen.Strategy,siteRules:profile.SiteRules);
             profile.Provider = tested.Provider;
             profile.Strategy = chosen.Strategy; profile.ProbeVersion = chosen.ProbeVersion;
-            profile.RouteNeedsCheck = false;
+            profile.RouteNeedsCheck = chosen.Services.Any(service => service.State == "warpUnavailable");
             profile.StrategyNetworkKey = tested.Network;
             profile.WarpProofKey=chosen.WarpProofKey;
             if(chosen.YoutubeRuleSignature is {} signature)

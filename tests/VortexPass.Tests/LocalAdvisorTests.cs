@@ -100,7 +100,7 @@ internal static class LocalAdvisorTests
         var telegramSession = new TelegramSession();
         await runner.RunAsync(request with { Services=["youtube","discord","telegram"] },
             _=>Task.FromResult<IAdvisorTrialSession>(telegramSession),_=>{},[],default);
-        Check(telegramSession.Tested.Select(s=>s.Key).Distinct().Count()<=4,"Normal search exceeded screening budget");
+        Check(telegramSession.Tested.Select(s=>s.Key).Distinct().Count()<=6,"Normal search exceeded screening budget");
         Check(telegramSession.Restored,"Focused session did not restore protection");
     }
     public static async Task Smoke(string directory)

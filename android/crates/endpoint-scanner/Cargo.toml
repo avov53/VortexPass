@@ -1,0 +1,10 @@
+[package]
+name = "vp-endpoint-scanner"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+boringtun.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+vp-transport = { path = "../transport" }
+

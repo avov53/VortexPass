@@ -60,6 +60,9 @@ public sealed class WarpBootstrapService : IDisposable
         if (!hash.Equals(ExpectedWinwsSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("winws.exe не прошёл проверку SHA-256 для WARP bootstrap.");
 
+        if (arguments.StartsWith("--wf-raw=", StringComparison.Ordinal))
+            await ValidateArgumentsAsync(executable, arguments, cancellationToken);
+
         var diagnostics = new ConcurrentQueue<string>();
         var process = new Process
         {
@@ -100,6 +103,38 @@ public sealed class WarpBootstrapService : IDisposable
         }
         _process = process;
         Begin(protectionWasRunning);
+    }
+
+    private static async Task ValidateArgumentsAsync(string executable, string arguments, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        using var process = Process.Start(new ProcessStartInfo(executable, "--dry-run " + arguments)
+        {
+            WorkingDirectory = Path.GetDirectoryName(executable)!,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        }) ?? throw new InvalidOperationException("Не удалось запустить проверку параметров winws.");
+        var output = process.StandardOutput.ReadToEndAsync(deadline.Token);
+        var errors = process.StandardError.ReadToEndAsync(deadline.Token);
+        try
+        {
+            await process.WaitForExitAsync(deadline.Token);
+            await Task.WhenAll(output, errors);
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException($"winws отклонил UDP-правило (код {process.ExitCode}): {errors.Result.Trim()}");
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
+            try { await Task.WhenAll(output, errors); } catch (OperationCanceledException) { }
+        }
     }
 
     public async Task<WarpBootstrapSnapshot?> StopAsync()

@@ -32,7 +32,7 @@ public static class WarpTransportPolicy
         _=>new("masque","h2-only","none")
     };
     public static string Label(WarpSettings settings)=>Selection(settings) switch
-    {"auto"=>"Авто; сначала запрос HTTP/2 без DPI, затем усиленный обход WARP","masque-h2"=>"Ручной: HTTP/2","masque-h3"=>"Ручной: HTTP/3","masque-h3-fallback"=>"Ручной: HTTP/3 + fallback",_=>"Ручной: WireGuard"};
+    {"auto"=>"Авто: MASQUE HTTP/3 в выборочном режиме","masque-h2"=>"Ручной: HTTP/2","masque-h3"=>"Ручной: HTTP/3","masque-h3-fallback"=>"Ручной: HTTP/3 + fallback",_=>"Ручной: WireGuard"};
     private static string FromMasque(string? value)=>value switch{"h2-only"=>"masque-h2","h3-only"=>"masque-h3","h3-with-h2-fallback"=>"masque-h3-fallback",_=>"auto"};
     public static void ApplyMessage(WarpSettings settings,JsonElement root)
     {

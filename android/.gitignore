@@ -1,0 +1,14 @@
+/target/
+*.keystore
+*.jks
+*.secrets.json
+.env
+/.research-vault/
+*.dpapi
+/.toolchain/
+**/node_modules/
+**/dist/
+**/gen/android/.gradle/
+**/gen/android/**/build/
+**/local.properties
+

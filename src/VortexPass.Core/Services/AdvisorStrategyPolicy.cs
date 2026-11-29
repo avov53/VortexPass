@@ -36,8 +36,10 @@ public static class AdvisorStrategyPolicy
         var blocks = Blocks(selectedLevel);
         if((spec.YouTube=="personalized")!=(spec.YouTubeParameters is not null))throw new ArgumentException("Индивидуальный блок YouTube требует собственных параметров");
         if(spec.YouTubeParameters is {} yp)YoutubeParametersPolicy.Validate(yp,selectedLevel);
-        if(spec.Roblox is not ("baseline" or "minimal" or "split" or "disorder"))throw new ArgumentException("Недопустимый блок контента Roblox.");
-        if (!YoutubeBlocks(selectedLevel).Contains(spec.YouTube, StringComparer.Ordinal) || new[] { spec.Discord, spec.Telegram, spec.Roblox }.Any(x => !blocks.Contains(x, StringComparer.Ordinal)))
+        bool Catalog(string id){if(!StrategyCatalog.IsCatalog(id))return false;StrategyCatalog.Require(id,selectedLevel);return true;}
+        if(spec.SiteStrategies is {} sites&&(sites.Count>50||sites.Any(p=>!Guid.TryParse(p.Key,out _)||!Catalog(p.Value))))throw new ArgumentException("Недопустимый вариант пользовательского сайта");
+        if(spec.Roblox is not ("baseline" or "minimal" or "split" or "disorder")&&!Catalog(spec.Roblox))throw new ArgumentException("Недопустимый блок контента Roblox.");
+        if (!(YoutubeBlocks(selectedLevel).Contains(spec.YouTube, StringComparer.Ordinal)||Catalog(spec.YouTube)) || (spec.Discord is "discord-startup" or "discord-media" or "discord-startup-media" ? new[] { spec.Telegram, spec.Roblox } : new[] { spec.Discord, spec.Telegram, spec.Roblox }).Any(x => !blocks.Contains(x, StringComparer.Ordinal)&&!Catalog(x)))
             throw new ArgumentException("Модель предложила неизвестный блок стратегии.");
         if (!allowExperimental && spec.Experimental) throw new ArgumentException("Новые параметры разрешены только после проверки готовых блоков.");
         if (spec.TcpRepeats is { } tcp && (tcp < 1 || tcp > MaxTcpRepeats(selectedLevel)) ||
@@ -68,8 +70,8 @@ public static class AdvisorStrategyPolicy
     public static string ModelSchema(string level, bool experimental, bool youtubePersonalization=false,int youtubeCandidateLimit=2)
     {
         if(youtubePersonalization)return JsonSerializer.Serialize(new{type="array",minItems=1,maxItems=youtubeCandidateLimit,items=new{type="object",additionalProperties=false,
-            properties=new{t=new{type="integer",@enum=level=="light"?new[]{0}:new[]{0,1,2,3}},s=new{type="integer",@enum=new[]{0,1,2}},r=new{type="integer",@enum=new[]{1,2,4,6}.Where(n=>n<=MaxTcpRepeats(level)).ToArray()},q=new{type="integer",@enum=new[]{1,2,3,4}}},required=new[]{"t","s","r","q"}}});
-        object choice = new { type = "string", @enum = Blocks(level) };
+            properties=new{t=new{type="integer",@enum=level=="light"?new[]{0}:new[]{0,1,2,3}},s=new{type="integer",@enum=new[]{0,1,2}},h=new{type="integer",@enum=new[]{0,1,2}},r=new{type="integer",@enum=new[]{1,2,4,6}.Where(n=>n<=MaxTcpRepeats(level)).ToArray()},q=new{type="integer",@enum=new[]{1,2,3,4}}},required=new[]{"t","s","r","q","h"}}});
+        object choice = new { type = "string", @enum = Blocks(level).Concat(StrategyCatalog.Ordered(level,null).Take(12).Select(e=>e.Id)).ToArray() };
         var properties = new Dictionary<string, object>
         {
             ["level"] = new { type = "string", @enum = new[] { level } },
@@ -90,13 +92,13 @@ public static class AdvisorStrategyPolicy
     }
 
     [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
-    private sealed record YoutubeProposal([property:System.Text.Json.Serialization.JsonRequired]int T,[property:System.Text.Json.Serialization.JsonRequired]int S,[property:System.Text.Json.Serialization.JsonRequired]int R,[property:System.Text.Json.Serialization.JsonRequired]int Q);
+    private sealed record YoutubeProposal([property:System.Text.Json.Serialization.JsonRequired]int T,[property:System.Text.Json.Serialization.JsonRequired]int S,[property:System.Text.Json.Serialization.JsonRequired]int R,[property:System.Text.Json.Serialization.JsonRequired]int Q,int H=0);
     public static IReadOnlyList<AdvisorStrategySpec> ParseYoutubeOutput(string json,AdvisorRequest request)
     {
         var proposals=JsonSerializer.Deserialize<List<YoutubeProposal>>(json,new JsonSerializerOptions{PropertyNameCaseInsensitive=true})??throw new JsonException("Нет индивидуальных предложений");
         if(proposals.Count<1||proposals.Count>(request.SearchMode=="extended"?5:2))throw new JsonException("Слишком много индивидуальных вариантов для режима поиска");
-        if(proposals.Any(p=>p.T is <0 or >3||p.S is <0 or >2||!new[]{1,2,4,6}.Contains(p.R)))throw new JsonException("Недопустимые коды индивидуальных параметров");
-        return proposals.Select(p=>new AdvisorStrategySpec{Level=request.Level,Tuning=request.PreferredTuning,YouTube="personalized",YouTubeParameters=YoutubeParametersPolicy.Normalize(new(new[]{"split","disorder","fakeSplit","fakeDisorder"}[p.T],new[]{"firstByte","sni","firstAndSni"}[p.S],p.R,p.Q))})
+        if(proposals.Any(p=>p.H is <0 or >2||p.T is <0 or >3||p.S is <0 or >2||!new[]{1,2,4,6}.Contains(p.R)))throw new JsonException("Недопустимые коды индивидуальных параметров");
+        return proposals.Select(p=>new AdvisorStrategySpec{Level=request.Level,Tuning=request.PreferredTuning,YouTube="personalized",YouTubeParameters=YoutubeParametersPolicy.Normalize(new(new[]{"split","disorder","fakeSplit","fakeDisorder"}[p.T],new[]{"firstByte","sni","firstAndSni"}[p.S],p.R,p.Q,new[]{"google","max","4pda"}[p.H]))})
             .Select(s=>{Validate(s,request.Level);return s;}).DistinctBy(s=>s.Key).ToArray();
     }
 }

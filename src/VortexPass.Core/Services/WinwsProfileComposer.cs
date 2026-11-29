@@ -27,6 +27,7 @@ public static class WinwsProfileComposer
     /// user's YouTube/Discord/Telegram protection process.
     /// </summary>
     public static string ComposeWarpBootstrap(string tcpMode = "default") =>
+        WarpUdpCatalog.IsCatalogMode(tcpMode)?WarpUdpCatalog.Compose(tcpMode):
         tcpMode=="strong"?StrongWarpBootstrap():
         "--wf-tcp=443 --wf-udp=443,2408 " +
         "--filter-tcp=443 --hostlist=files\\list-warp.txt " +
@@ -138,6 +139,7 @@ public static class WinwsProfileComposer
         foreach(var item in customRules.Where(r=>r.Connection is "auto" or "direct").SelectMany(r=>SiteRulePolicy.Domains(r).Select(domain=>(Rule:r,Domain:domain))).OrderByDescending(item=>item.Domain.Length))
         {
             var r=item.Rule;var domains=item.Domain;
+            var siteStrategy=advisorStrategy?.SiteStrategies?.GetValueOrDefault(r.Id)??r.StrategyId;
             if(r.Protocol!="quic")
             {
                 var ports=SiteRulePolicy.Ports(r.Ports);if(ports.Length==0)ports=[443];
@@ -145,9 +147,13 @@ public static class WinwsProfileComposer
                 var strategy=TcpStrategy(ruleLevel,r.Connection=="auto"?0:tuning,"681","files\\tls_clienthello_www_google_com.bin");
                 strategy=Regex.Replace(strategy,@"--dpi-desync-repeats=(\d+)",m=>$"--dpi-desync-repeats={Math.Min(int.Parse(m.Groups[1].Value),AdvisorStrategyPolicy.MaxTcpRepeats(level))}");
                 rules.Add($"--filter-tcp={string.Join(',',ports)} --hostlist-domains={domains} {strategy} --dpi-desync-cutoff=n3"+ExclusionOption(exclusionListPath)+" --new");
+                if(siteStrategy is not null)rules[^1]=StrategyCatalog.Compose(rules[^1],siteStrategy,level);
             }
             if(r.Protocol=="quic" || r.Protocol=="auto" && (string.IsNullOrEmpty(r.Ports)||SiteRulePolicy.Ports(r.Ports).Contains(443)) && !r.Components.Any(c=>c is "voice" or "game"))
+            {
                 rules.Add($"--filter-udp=443 --hostlist-domains={domains} --filter-l7=quic --dpi-desync=fake --dpi-desync-repeats=2 --dpi-desync-fake-quic=files\\quic_initial_www_google_com.bin --dpi-desync-cutoff=d2"+ExclusionOption(exclusionListPath)+" --new");
+                if(siteStrategy is not null)rules[^1]=StrategyCatalog.Compose(rules[^1],siteStrategy,level);
+            }
         }
 
         if (includeYouTubeWeb)
@@ -195,6 +201,11 @@ public static class WinwsProfileComposer
             // Attachments, avatars and embedded media are latency-sensitive.
             // Let a small bounded profile win before the broader Discord rule;
             // Discord voice remains isolated in its UDP port rule below.
+            if (advisorStrategy?.Discord is "discord-startup" or "discord-startup-media")
+            {
+                rules.Add("--filter-tcp=443 --hostlist-domains=discord.com,updates.discord.com,stable.dl2.discordapp.net,gateway.discord.gg " +
+                    "--dpi-desync=multisplit --dpi-desync-split-pos=1,midsld --dpi-desync-cutoff=n3" + ExclusionOption(exclusionListPath) + " --new");
+            }
             const string discordCdnDomains = "cdn.discordapp.com,media.discordapp.net,images-ext-1.discordapp.net,images-ext-2.discordapp.net";
             rules.Add($"--filter-tcp=443 --hostlist-domains={discordCdnDomains} " +
                       (mobileCompatibilityMode ? MobileDiscordTcpStrategy(discordMobileStrategy) : TcpStrategy("moderate", 0, "681", "files\\tls_clienthello_www_google_com.bin")) + ExclusionOption(exclusionListPath) + " --new");
@@ -319,7 +330,14 @@ public static class WinwsProfileComposer
         else if (rule.Contains("list-discord.txt", StringComparison.Ordinal) || rule.Contains("--hostlist-domains=cdn.discordapp.com", StringComparison.Ordinal)) block = spec.Discord;
         else if (rule.Contains("list-telegram.txt", StringComparison.Ordinal) || rule.Contains("--hostlist-domains=kws.web.telegram.org", StringComparison.Ordinal)) block = spec.Telegram;
         else if ((rule.Contains("list-roblox.txt",StringComparison.Ordinal)||rule.Contains("--hostlist-domains=rbxcdn.com",StringComparison.Ordinal)||rule.Contains("--hostlist-domains=thumbnails.roblox.com",StringComparison.Ordinal)) && rule.Contains("--filter-tcp=",StringComparison.Ordinal)) block=spec.Roblox;
+        if (block == "discord-startup") return rule;
+        if (block is "discord-media" or "discord-startup-media")
+        {
+            if (!rule.Contains("--filter-tcp=443 --hostlist-domains=cdn.discordapp.com", StringComparison.Ordinal)) return rule;
+            block = "disorder";
+        }
         if (block is null) return rule;
+        if (StrategyCatalog.IsCatalog(block))return StrategyCatalog.Compose(rule,block,spec.Level);
         if (block == "baseline" && (rule.Contains("list-roblox.txt",StringComparison.Ordinal)||rule.Contains("rbxcdn",StringComparison.Ordinal)||rule.Contains("thumbnails.roblox.com",StringComparison.Ordinal))) return rule;
         if (block == "direct")
             return Regex.Replace(rule, @"(?:--dpi-desync[^\s]*|--ip-id=[^\s]*)\s*", "").Trim();

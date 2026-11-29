@@ -11,4 +11,5 @@ public sealed record SiteRule
     [JsonPropertyName("protocol")]public string Protocol {get;init;}="auto";
     [JsonPropertyName("ports")]public string Ports {get;init;}="";
     [JsonPropertyName("connection")]public string Connection {get;init;}="auto";
+    [JsonPropertyName("strategyId"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? StrategyId {get;init;}
 }

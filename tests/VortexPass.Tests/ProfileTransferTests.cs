@@ -16,7 +16,7 @@ internal static class ProfileTransferTests
         if(json.Contains("private-network")||json.Contains("AppliedStrategy"))throw new Exception("Private evidence exported");
         void Reject(string text){try{ProfileTransferService.Parse(text);}catch(ArgumentException){return;}throw new Exception("Unsafe profile accepted");}
         Reject(json.Replace("\"siteRules\": []","\"siteRules\": [{\"command\":\"unsafe\"}]"));
-        Reject(json.Replace("\"version\": 5","\"version\": 99"));
+        Reject(json.Replace("\"version\": 6","\"version\": 99"));
         Reject(json.Replace("\"domains\": [","\"domains\": [null,"));
         Reject(json.Replace("\"name\":", "\"command\":\"winws --unsafe\",\"name\":"));
         Reject(new string('x',65537));Reject("vortexpass-profile:%%invalid");

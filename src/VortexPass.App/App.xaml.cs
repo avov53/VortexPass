@@ -7,16 +7,27 @@ namespace VortexPass.App;
 public partial class App : System.Windows.Application
 {
     private System.Threading.Mutex? _instance;
+    private EventWaitHandle? _showWindow;
+    private RegisteredWaitHandle? _activation;
     protected override void OnStartup(StartupEventArgs e)
     {
         var user=System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value??Environment.UserName;
+        _showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\VortexPass-Show-" + user);
         _instance=new System.Threading.Mutex(true,"Local\\VortexPass-"+user,out var created);
-        if(!created){Shutdown();return;}
+        if (!created)
+        {
+            if (!e.Args.Contains("--startup", StringComparer.OrdinalIgnoreCase)) _showWindow.Set();
+            Shutdown();
+            return;
+        }
+        _activation = ThreadPool.RegisterWaitForSingleObject(_showWindow, (_, _) => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() => (MainWindow as VortexPass.App.MainWindow)?.RestoreWindow())), null, Timeout.Infinite, false);
         base.OnStartup(e);
     }
     protected override void OnExit(ExitEventArgs e)
     {
         try{_instance?.ReleaseMutex();}catch(ApplicationException){}
+        _activation?.Unregister(null);
+        _showWindow?.Dispose();
         _instance?.Dispose();base.OnExit(e);
     }
     public App()
@@ -37,7 +48,7 @@ public partial class App : System.Windows.Application
             "VortexPass", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
-    private static void WriteCrashLog(string source, Exception exception)
+    internal static void WriteCrashLog(string source, Exception exception)
     {
         try
         {

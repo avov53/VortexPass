@@ -28,16 +28,29 @@ public sealed record AdvisorStrategySpec
     public int? TcpRepeats { get; init; }
     public int? QuicRepeats { get; init; }
     public int? Overlap { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public SiteStrategyMap? SiteStrategies {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] public YoutubeParameters? YouTubeParameters { get; init; }
 
     [JsonIgnore] public bool Experimental => TcpRepeats.HasValue || QuicRepeats.HasValue || Overlap.HasValue;
-    [JsonIgnore] public string Key => $"{Level}:{Tuning}:{YouTube}:{Discord}:{Telegram}:{Roblox}:{RouteTemplate}:{YouTubeTransport}:{DiscordVoice}:{TcpRepeats}:{QuicRepeats}:{Overlap}" + (YouTubeParameters is null?"":":ytp:"+YouTubeParameters.Key);
+    [JsonIgnore] public string Key => $"{Level}:{Tuning}:{YouTube}:{Discord}:{Telegram}:{Roblox}:{RouteTemplate}:{YouTubeTransport}:{DiscordVoice}:{TcpRepeats}:{QuicRepeats}:{Overlap}" + (YouTubeParameters is null?"":":ytp:"+YouTubeParameters.Key)+(SiteStrategies is null?"":":sites:"+string.Join(';',SiteStrategies.OrderBy(p=>p.Key).Select(p=>p.Key+"="+p.Value)))+
+        (new[]{YouTube,Discord,Roblox,Telegram}.Any(Services.StrategyCatalog.IsCatalog)||SiteStrategies is not null?":catalog:"+Services.StrategyCatalog.Version+":"+Services.StrategyCatalog.EngineSha256[..12]:"");
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record YoutubeParameters(string TcpTechnique="split",string SplitPattern="firstAndSni",int FakeRepeats=0,int QuicRepeats=2)
+[method:JsonConstructor]
+public sealed record YoutubeParameters(string TcpTechnique="split",string SplitPattern="firstAndSni",int FakeRepeats=0,int QuicRepeats=2,[property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]string? TemplateId=null)
 {
-    [JsonIgnore] public string Key=>$"{TcpTechnique}/{SplitPattern}/{FakeRepeats}/{QuicRepeats}";
+    public YoutubeParameters(string tcpTechnique,string splitPattern,int fakeRepeats,int quicRepeats):this(tcpTechnique,splitPattern,fakeRepeats,quicRepeats,null){}
+    [JsonIgnore] public string Key=>$"{TcpTechnique}/{SplitPattern}/{FakeRepeats}/{QuicRepeats}"+(TemplateId is null or "google"?"":"/tls:"+TemplateId+"/h:"+Services.StrategyCatalog.Templates.FirstOrDefault(t=>t.Id==TemplateId)?.Sha256+"/engine:"+Services.StrategyCatalog.EngineSha256);
+}
+
+public sealed class SiteStrategyMap:Dictionary<string,string>,IEquatable<SiteStrategyMap>
+{
+    public SiteStrategyMap(){}
+    public SiteStrategyMap(IEnumerable<KeyValuePair<string,string>> values):base(values){}
+    public bool Equals(SiteStrategyMap? other)=>other is not null&&Count==other.Count&&this.All(p=>other.TryGetValue(p.Key,out var value)&&p.Value==value);
+    public override bool Equals(object? other)=>other is SiteStrategyMap map&&Equals(map);
+    public override int GetHashCode()=>StringComparer.Ordinal.GetHashCode(string.Join(';',this.OrderBy(p=>p.Key).Select(p=>p.Key+"="+p.Value)));
 }
 
 public sealed record AdvisorRequest(string Level, string Provider, string NetworkKey, string Mode,

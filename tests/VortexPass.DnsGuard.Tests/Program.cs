@@ -84,6 +84,38 @@ try
  await fixture;
 }
 finally { upstream.Stop(); }
+// Drop upstream datagrams while keeping the port open. Only the DoH reserve can answer.
+using (var silentUdp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+using (var primaryClient = new HttpClient())
+using (var reserveClient = new HttpClient(new FakeDoh()))
+await using (var mixed = new Guard.DnsServer([
+    new("silent UDP", new("https://fixture.invalid/"), [IPAddress.Loopback], primaryClient, true, ((IPEndPoint)silentUdp.Client.LocalEndPoint!).Port),
+    new("reserve DoH", new("https://fixture.invalid/dns-query"), [], reserveClient)]))
+{
+    await mixed.BindAsync(lifetime.Token, 0);
+    if ((await mixed.SelectProviderAsync(lifetime.Token))?.Name != "reserve DoH")
+        throw new Exception("Unavailable UDP prevented startup with healthy DoH");
+    using var run = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+    var listen = mixed.RunAsync(run.Token);
+    if (!await mixed.CheckLoopbackAsync(run.Token)) throw new Exception("Reserve failed through local DNS listener");
+    while (silentUdp.Available > 0) await silentUdp.ReceiveAsync(lifetime.Token);
+    var startupReply = Task.Run(async () => {
+        var query = await silentUdp.ReceiveAsync(lifetime.Token);
+        await silentUdp.SendAsync(AdvancedRouteTests.Answer(query.Buffer), query.RemoteEndPoint, lifetime.Token);
+    });
+    if ((await mixed.SelectProviderAsync(lifetime.Token))?.Name != "silent UDP")
+        throw new Exception("Healthy UDP should be preferred");
+    await startupReply;
+    using var client = new UdpClient(AddressFamily.InterNetwork);
+    var runtimeQuestion = AdvancedRouteTests.Question("lost-udp.example");
+    await client.SendAsync(runtimeQuestion, new IPEndPoint(IPAddress.Loopback, mixed.Port), lifetime.Token);
+    var runtimeReply = await client.ReceiveAsync(lifetime.Token);
+    if (!DnsWirePolicy.Inspect(runtimeQuestion, runtimeReply.Buffer).HasAddress || mixed.CurrentResolver != "reserve DoH")
+        throw new Exception("Live UDP loss failed to switch to verified DoH");
+    run.Cancel();
+    try { await listen; } catch (OperationCanceledException) { }
+    Console.WriteLine("PASS unavailable UDP to DoH via local listener");
+}
 // Resolver health is independent of a selected domain returning NXDOMAIN.
 using(var healthyClient=new HttpClient(new FakeDoh {MissingHost="blocked.example"}))
 await using(var healthyServer=new Guard.DnsServer([new("fixture-health",new("https://fixture.invalid/dns-query"),[],healthyClient)],["blocked.example"]))

@@ -2,6 +2,30 @@ using System.Net;
 using VortexPass.Core.Models;
 using VortexPass.Core.Services;
 
+if (args is ["--test-warp-adaptive"])
+{ await WarpAdaptiveTests.Run(); Console.WriteLine("PASS adaptive WARP"); return 0; }
+
+if (args is ["--smoke-warp-model", var warpModelDirectory])
+{
+    var routes = WarpAdaptiveSearch.Routes(proxy: true, overrideAvailable: true);
+    var baseline = new WarpTrialFeedback(routes[0], WarpTrialStage.Handshake, WarpTrialFailure.Timeout, "fixture",
+        ["162.159.198.2:443"], "QUIC/UDP");
+    var model = new LlamaLocalStrategyModel(Path.GetFullPath(warpModelDirectory));
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    var selected = await model.ProposeWarpAsync(routes, [baseline], deadline.Token);
+    Console.WriteLine($"PASS WARP model ({watch.Elapsed.TotalSeconds:F1}s): {selected}");
+    return 0;
+}
+
+if(args is ["--catalog-legacy-fixture"])
+{
+    foreach(var level in AdvisorStrategyPolicy.Levels)
+    foreach(var block in new[]{"baseline","minimal","flowseal-general"}.Where(b=>AdvisorStrategyPolicy.Blocks(level).Contains(b)))
+        Console.WriteLine(WinwsProfileComposer.Compose(new(){YouTube=true,Discord=true,TelegramWeb=true,GameFilter=true},level,new(){SelectedGames=["roblox","phasmophobia"]},null,"fixture-excludes.txt",advisorStrategy:new(){Level=level,YouTube=block,Discord=block}));
+    return 0;
+}
+
 if(args is ["--component-lifecycle-fixture",var fixtureMode])
 {Console.WriteLine("isolated lifecycle fixture");await Task.Delay(fixtureMode=="exit"?900:Timeout.Infinite);return 0;}
 if(args is ["--test-component-lifecycle"])
@@ -165,9 +189,11 @@ if (args is ["--smoke-ai", var modelDirectory])
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("Catalog diversity, service isolation, TLS structure and legacy persistence",StrategyCatalogTests.Run),
     ("Roblox negative DNS recovery affects only Roblox A records",RobloxDnsRecoveryTests.Run),
     ("Browser PAC delivery, Telegram domains, isolated CDN TLS and channel avatars",MediaRoutingRegressionTests.Run),
     ("DNS recovery, Roblox scope, bounded resources and portable modes",NetworkRecoveryTests.Run),
+    ("Adaptive WARP filter, feedback, rotation and rollback", WarpAdaptiveTests.Run),
     ("WARP transport migration, canonical selection and transactional retry",WarpTransportTests.Run),
     ("WARP half-close, large response, owned shutdown, stream limits, stable DNS and persisted route",WarpStreamingTests.Run),
     ("YouTube-only byte isolation, bounded finalists, real-content gates, Firefox privacy and separate proof",YoutubeOnlyTests.Run),

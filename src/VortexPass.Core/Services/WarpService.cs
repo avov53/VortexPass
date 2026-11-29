@@ -102,7 +102,8 @@ public sealed record WarpClientConfiguration(
     string DnsMode,
     int ProxyPort = 41870);
 public sealed record WarpOwnedExclusions(IReadOnlyList<string> Hosts, IReadOnlyList<string> Ips);
-public sealed record WarpNativeConfiguration(string Protocol,string Masque,string Mode,int ProxyPort);
+public sealed record WarpNativeConfiguration(string Protocol,string Masque,string Mode,int ProxyPort,
+    string? EndpointOverride = null, bool CanRestoreEndpoint = false, bool ProxyPortKnown = false);
 public sealed class WarpRegistrationException(string message) : IOException(message);
 
 public sealed class WarpService : IDisposable
@@ -289,16 +290,22 @@ public sealed class WarpService : IDisposable
                 settings.Output.Contains("HTTP/3 only", StringComparison.OrdinalIgnoreCase) ? "h3-only" : "h3-with-h2-fallback";
             var previousMode = ParseMode(settings.Output);
             var shouldReconnect = reconnect || beforeStatus.State == WarpConnectionState.Connected;
+            var protocol = configuration.Protocol.Equals("wireguard", StringComparison.OrdinalIgnoreCase) ? "WireGuard" : "MASQUE";
+            var mode = CliMode(configuration.RoutingMode, configuration.DnsMode);
+            if (protocol == "WireGuard" && mode == "proxy")
+                throw new InvalidOperationException("Прокси WARP требует MASQUE.");
             try
             {
                 if (beforeStatus.State != WarpConnectionState.Disconnected)
                     await RunCliCheckedAsync(found.CliPath, ["disconnect"], cancellationToken);
-                var protocol = configuration.Protocol.Equals("wireguard", StringComparison.OrdinalIgnoreCase) ? "WireGuard" : "MASQUE";
+                if (protocol == "WireGuard")
+                    await RunCliCheckedAsync(found.CliPath, ["mode", mode], cancellationToken);
                 await RunCliCheckedAsync(found.CliPath, ["tunnel", "protocol", "set", protocol], cancellationToken);
                 if (protocol == "MASQUE")
+                {
                     await RunCliCheckedAsync(found.CliPath, ["tunnel", "masque-options", "set", WarpRoutingPlanner.NormalizeMasque(configuration.MasqueMode)], cancellationToken);
-                var mode = CliMode(configuration.RoutingMode, configuration.DnsMode);
-                await RunCliCheckedAsync(found.CliPath, ["mode", mode], cancellationToken);
+                    await RunCliCheckedAsync(found.CliPath, ["mode", mode], cancellationToken);
+                }
                 if (mode == "proxy")
                     await RunCliCheckedAsync(found.CliPath, ["proxy", "port", Math.Clamp(configuration.ProxyPort, 1024, 65535).ToString()], cancellationToken);
                 if (shouldReconnect)
@@ -392,11 +399,15 @@ public sealed class WarpService : IDisposable
         var modeLine = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .FirstOrDefault(line => line.Contains("Mode:", StringComparison.OrdinalIgnoreCase));
         if (modeLine?.Contains("proxy", StringComparison.OrdinalIgnoreCase) == true) return "proxy";
-        if (modeLine?.Contains("warp+doh", StringComparison.OrdinalIgnoreCase) == true) return "warp+doh";
-        if (modeLine?.Contains("warp+dot", StringComparison.OrdinalIgnoreCase) == true) return "warp+dot";
+        if (modeLine?.Contains("warp+doh", StringComparison.OrdinalIgnoreCase) == true ||
+            modeLine?.Contains("WarpWithDnsOverHttps", StringComparison.OrdinalIgnoreCase) == true) return "warp+doh";
+        if (modeLine?.Contains("warp+dot", StringComparison.OrdinalIgnoreCase) == true ||
+            modeLine?.Contains("WarpWithDnsOverTls", StringComparison.OrdinalIgnoreCase) == true) return "warp+dot";
         if (modeLine?.Contains("tunnel", StringComparison.OrdinalIgnoreCase) == true) return "tunnel_only";
-        if (modeLine?.Contains("doh", StringComparison.OrdinalIgnoreCase) == true) return "doh";
-        if (modeLine?.Contains("dot", StringComparison.OrdinalIgnoreCase) == true) return "dot";
+        if (modeLine?.Contains("doh", StringComparison.OrdinalIgnoreCase) == true ||
+            modeLine?.Contains("DnsOverHttps", StringComparison.OrdinalIgnoreCase) == true) return "doh";
+        if (modeLine?.Contains("dot", StringComparison.OrdinalIgnoreCase) == true ||
+            modeLine?.Contains("DnsOverTls", StringComparison.OrdinalIgnoreCase) == true) return "dot";
         return "warp";
     }
 
@@ -577,23 +588,89 @@ public sealed class WarpService : IDisposable
         var result=await RunCliAsync(cli,["settings","list"],TimeSpan.FromSeconds(8),token);
         if(result.ExitCode!=0)throw new IOException("Не удалось сохранить исходную конфигурацию WARP: "+Sanitize(result.Output));
         var match=Regex.Match(result.Output,@"(?im)^.*proxy.*port[^\d]*(\d{4,5})");
+        var help = await RunCliAsync(cli, ["tunnel", "endpoint", "--help"], TimeSpan.FromSeconds(3), token);
+        var overrideSupported = help.ExitCode == 0 && SupportsEndpointOverride(help.Output) &&
+            Regex.IsMatch(result.Output, @"(?im)^.*\bMode\s*:");
+        string? endpoint = null;
+        var canRestoreEndpoint = overrideSupported && TryReadEndpointOverride(result.Output, out endpoint);
+        var hasPort = int.TryParse(match.Groups[1].Value, out var port) && port is >= 1024 and <= 65535;
         return new(result.Output.Contains("WireGuard",StringComparison.OrdinalIgnoreCase)?"WireGuard":"MASQUE",
             result.Output.Contains("HTTP/2 only",StringComparison.OrdinalIgnoreCase)?"h2-only":result.Output.Contains("HTTP/3 only",StringComparison.OrdinalIgnoreCase)?"h3-only":"h3-with-h2-fallback",
-            ParseMode(result.Output),match.Success&&int.TryParse(match.Groups[1].Value,out var port)?port:41870);
+            ParseMode(result.Output), hasPort ? port : 41870, endpoint, canRestoreEndpoint, hasPort);
     }
+
+    public static bool SupportsEndpointOverride(string help) =>
+        Regex.IsMatch(help, @"(?m)^\s+set\s+") && Regex.IsMatch(help, @"(?m)^\s+reset\s+");
+
+    public static bool TryReadEndpointOverride(string settings, out string? endpoint)
+    {
+        endpoint = null;
+        var lines = Regex.Matches(settings, @"(?im)^[^\r\n]*?\bOverride WARP endpoint[ \t]*:[ \t]*([^\r\n]*)");
+        if (lines.Count == 0) return true;
+        if (lines.Count != 1) return false;
+        var value = lines[0].Groups[1].Value.Trim();
+        if (value is "" or "None" or "none" or "Not set" or "unset") return true;
+        if (!IPEndPoint.TryParse(value, out var parsed) || parsed.Port == 0) return false;
+        endpoint = parsed.ToString();
+        return true;
+    }
+
+    public async Task SetCatalogEndpointAsync(WarpEndpoint endpoint, CancellationToken token)
+    {
+        if (!WarpUdpCatalog.Endpoints.Contains(endpoint)) throw new ArgumentException("Endpoint вне каталога WARP.");
+        var cli = Detect().CliPath ?? throw new IOException("WARP не установлен");
+        await SetAndVerifyEndpointOverrideAsync(cli, endpoint.Authority, token);
+    }
+
+    public async Task RestoreEndpointOverrideAsync(WarpNativeConfiguration configuration, CancellationToken token)
+    {
+        if (!configuration.CanRestoreEndpoint) return;
+        var cli = Detect().CliPath ?? throw new IOException("WARP не установлен");
+        await SetAndVerifyEndpointOverrideAsync(cli, configuration.EndpointOverride, token);
+    }
+
+    public static IReadOnlyList<string> EndpointOverrideArguments(string? address)
+    {
+        if (address is null) return ["tunnel", "endpoint", "reset"];
+        if (!IPEndPoint.TryParse(address, out var endpoint) || endpoint.Port == 0)
+            throw new IOException("В снимке WARP записан неизвестный формат endpoint.");
+        return ["tunnel", "endpoint", "set", endpoint.ToString()];
+    }
+
+    private static async Task SetAndVerifyEndpointOverrideAsync(string cli, string? address, CancellationToken token)
+    {
+        await RunCliCheckedAsync(cli, EndpointOverrideArguments(address), token);
+        var readback = await RunCliAsync(cli, ["settings", "list"], TimeSpan.FromSeconds(5), token);
+        if (readback.ExitCode != 0 || !Regex.IsMatch(readback.Output, @"(?im)^.*\bMode\s*:") ||
+            !TryReadEndpointOverride(readback.Output, out var actual) || actual != address)
+            throw new IOException("Клиент WARP не подтвердил установку endpoint: " + (address ?? "автоматический выбор"));
+    }
+
     public async Task RestoreNativeConfigurationAsync(WarpNativeConfiguration configuration,bool connected,CancellationToken token)
     {
         var cli=Detect().CliPath??throw new IOException("WARP не установлен");
         await RunCliCheckedAsync(cli,["disconnect"],token);
-        await RunCliCheckedAsync(cli,["tunnel","protocol","set",configuration.Protocol],token);
-        if(configuration.Protocol=="MASQUE")await RunCliCheckedAsync(cli,["tunnel","masque-options","set",configuration.Masque],token);
-        await RunCliCheckedAsync(cli,["mode",configuration.Mode],token);
-        if(configuration.Mode=="proxy")await RunCliCheckedAsync(cli,["proxy","port",configuration.ProxyPort.ToString()],token);
+        if (configuration.Mode == "proxy" || configuration.ProxyPortKnown)
+        {
+            await RunCliCheckedAsync(cli, ["tunnel", "protocol", "set", "MASQUE"], token);
+            await RunCliCheckedAsync(cli, ["mode", "proxy"], token);
+            await RunCliCheckedAsync(cli, ["proxy", "port", configuration.ProxyPort.ToString()], token);
+        }
+        if (configuration.Mode != "proxy")
+            await RunCliCheckedAsync(cli, ["mode", configuration.Mode], token);
+        await RunCliCheckedAsync(cli, ["tunnel", "protocol", "set", configuration.Protocol], token);
+        if (configuration.Protocol == "MASQUE")
+            await RunCliCheckedAsync(cli, ["tunnel", "masque-options", "set", configuration.Masque], token);
+        if (configuration.CanRestoreEndpoint)
+            await SetAndVerifyEndpointOverrideAsync(cli, configuration.EndpointOverride, token);
         if(connected){await RunCliCheckedAsync(cli,["connect"],token);await WaitForStateAsync(cli,WarpConnectionState.Connected,TimeSpan.FromSeconds(12),token);}
     }
-    public async Task<bool> ConfirmProxyRouteAsync(int port,CancellationToken token)
+    public Task<bool> ConfirmProxyRouteAsync(int port,CancellationToken token) =>
+        ConfirmTunnelRouteAsync(new Uri($"socks5://127.0.0.1:{port}"), token);
+
+    public async Task<bool> ConfirmTunnelRouteAsync(Uri? proxy, CancellationToken token)
     {
-        using var client=CreateProxyClient(new Uri($"socks5://127.0.0.1:{port}"));
+        using var client = proxy is null ? new HttpClient(new SocketsHttpHandler { UseProxy = false }) : CreateProxyClient(proxy);
         client.Timeout=Timeout.InfiniteTimeSpan;
         using var response=await client.GetAsync("https://www.cloudflare.com/cdn-cgi/trace",HttpCompletionOption.ResponseHeadersRead,token);
         response.EnsureSuccessStatusCode();
@@ -759,7 +836,9 @@ public sealed class WarpService : IDisposable
             var watch = Stopwatch.StartNew();
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             watch.Stop();
-            return (int)response.StatusCode < 500
+            if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.UnavailableForLegalReasons)
+                return new(uri.Host, false, watch.ElapsedMilliseconds, null, $"Сайт ограничил доступ (HTTP {(int)response.StatusCode})");
+            return response.IsSuccessStatusCode
                 ? new(uri.Host, true, watch.ElapsedMilliseconds, 0, $"HTTP {(int)response.StatusCode}")
                 : new(uri.Host, false, null, null, $"HTTP {(int)response.StatusCode}");
         }

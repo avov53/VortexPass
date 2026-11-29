@@ -1,6 +1,6 @@
 import { Button } from "@openai/apps-sdk-ui/components/Button";
 import DesignSelect from "./DesignSelect";
-export type SiteRule={id:string;name:string;domain:string;components:string[];resourceDomains:string[];protocol:"auto"|"tcp"|"udp"|"quic";ports:string;connection:"auto"|"direct"|"warpProxy"|"warpSystem"};
+export type SiteRule={id:string;name:string;domain:string;components:string[];resourceDomains:string[];protocol:"auto"|"tcp"|"udp"|"quic";ports:string;connection:"auto"|"direct"|"warpProxy"|"warpSystem";strategyId?:string};
 const components=[["page","Страница"],["images","Изображения"],["video","Видео"],["voice","Голосовая связь"],["game","Игровой трафик"]];
 export function ruleError(rule:SiteRule){
  if(!rule.name.trim()||!rule.domain.trim()||!rule.components.length)return "Заполните название, домен и компоненты правила.";

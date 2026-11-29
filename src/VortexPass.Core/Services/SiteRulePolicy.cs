@@ -8,6 +8,7 @@ public static class SiteRulePolicy
         var result=new List<SiteRule>();
         foreach(var r in rules)
         {
+            if(r?.StrategyId is {} strategy)StrategyCatalog.Require(strategy,"aggressive");
             if(r is null||!Guid.TryParse(r.Id,out _)||result.Any(v=>v.Id==r.Id)||string.IsNullOrWhiteSpace(r.Name)||r.Name.Trim().Length>80||r.Name.Any(char.IsControl))throw new ArgumentException("Проверьте название и ID правила.");
             if(r.Components is null||r.Components.Count==0||r.Components.Any(c=>c is not ("page" or "images" or "video" or "voice" or "game")))throw new ArgumentException("Выберите поддерживаемые компоненты сайта.");
             if(r.Protocol is not ("auto" or "tcp" or "quic" or "udp")||r.Connection is not ("auto" or "direct" or "warpProxy" or "warpSystem"))throw new ArgumentException("Неверный протокол или способ подключения.");

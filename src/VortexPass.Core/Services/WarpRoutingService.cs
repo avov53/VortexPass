@@ -19,6 +19,8 @@ public static class WarpRoutingPlanner
         ["youtube"] = ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com", "googleusercontent.com", "youtubei.googleapis.com"],
         ["discord"] = ["discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media"],
         ["telegram"] = TelegramWebPolicy.Domains,
+        ["chatgpt"] = ["chatgpt.com", "auth.openai.com", "oaistatic.com", "oaiusercontent.com"],
+        ["gemini"] = ["gemini.google.com", "accounts.google.com", "gemini-pa.googleapis.com", "www.gstatic.com"],
         ["games"] = []
     };
 
@@ -28,6 +30,8 @@ public static class WarpRoutingPlanner
         AddBuiltIn(settings, "youtube", "YouTube", "site", false);
         AddBuiltIn(settings, "discord", "Discord", "site", false);
         AddBuiltIn(settings, "telegram", "Telegram Web", "site", settings.Telegram);
+        AddBuiltIn(settings, "chatgpt", "ChatGPT", "site", false);
+        AddBuiltIn(settings, "gemini", "Gemini", "site", false);
         AddBuiltIn(settings, "games", "Игры", "game", settings.Games);
         foreach (var profile in settings.RouteProfiles)
         {
@@ -50,7 +54,7 @@ public static class WarpRoutingPlanner
         settings.RouteProfiles.Add(new WarpRouteProfile
         {
             Id = $"builtin-{id}", BuiltInId = id, Name = name, Kind = kind, Enabled = enabled,
-            Connection = "auto", Domains = BuiltInDomains[id].ToList()
+            Connection = id is "chatgpt" or "gemini" ? "warpProxy" : "auto", Domains = BuiltInDomains[id].ToList()
         });
     }
 

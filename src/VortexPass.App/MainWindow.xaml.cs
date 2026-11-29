@@ -178,7 +178,14 @@ public partial class MainWindow : Window
         if (await TryInstallPendingUpdateOnStartupAsync()) return;
         try { await _dnsGuard.RecoverStaleAsync(_lifetime.Token); }
         catch (Exception ex) { await AppendApplicationLogLineAsync($"[ERROR] DNS recovery: {ex.Message}"); }
-        _settings = await _settingsStore.LoadAsync(_lifetime.Token);
+        try { _settings = await _settingsStore.LoadAsync(_lifetime.Token); }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            App.WriteCrashLog("Load settings.json", ex);
+            System.Windows.MessageBox.Show($"Не удалось прочитать settings.json. Проверьте файл в {_settingsStore.DirectoryPath}. Подробности записаны в crash.log.", "VortexPass", MessageBoxButton.OK, MessageBoxImage.Error);
+            System.Windows.Application.Current.Shutdown(1);
+            return;
+        }
         _settingsLoaded = true;
         _settings.Profiles ??= new BypassProfileSettings();
         _settings.GameFilter ??= new GameFilterSettings();
@@ -378,6 +385,7 @@ public partial class MainWindow : Window
         var webDirectory = Path.Combine(AppContext.BaseDirectory, "web");
         if (!File.Exists(Path.Combine(webDirectory, "index.html")))
         {
+            App.WriteCrashLog("Startup files", new FileNotFoundException("web/index.html", webDirectory));
             System.Windows.MessageBox.Show("Не найдены файлы интерфейса. Запустите dist.bat заново.", "VortexPass", MessageBoxButton.OK, MessageBoxImage.Error);
             await ShutdownAsync();
             return;
@@ -385,7 +393,9 @@ public partial class MainWindow : Window
 
         try
         {
-            await DesignView.EnsureCoreWebView2Async();
+            var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VortexPass", "WebView2");
+            var webEnvironment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData);
+            await DesignView.EnsureCoreWebView2Async(webEnvironment);
             DesignView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             DesignView.CoreWebView2.Settings.AreDevToolsEnabled = false;
             DesignView.CoreWebView2.WebMessageReceived += WebViewMessageReceived;
@@ -470,7 +480,10 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show($"Не удалось запустить интерфейс VortexPass.\n{ex.Message}", "VortexPass", MessageBoxButton.OK, MessageBoxImage.Error);
+            App.WriteCrashLog("WebView2 startup", ex);
+            if (ex is WebView2RuntimeNotFoundException && System.Windows.MessageBox.Show("Для интерфейса нужен Microsoft Edge WebView2 Runtime. Открыть страницу установки Microsoft?", "VortexPass", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
+            else System.Windows.MessageBox.Show($"Не удалось запустить интерфейс VortexPass.\n{ex.Message}", "VortexPass", MessageBoxButton.OK, MessageBoxImage.Error);
             await ShutdownAsync();
         }
     }
@@ -533,14 +546,6 @@ public partial class MainWindow : Window
                     _settings.MinimizeToTray = value;
                     await _settingsStore.SaveAsync(_settings);
                     await PublishSettingsStatusAsync();
-                    break;
-                case "settings.seasonalIcon":
-                    _seasonalIcon=value;
-                    var iconPath=Path.Combine(AppContext.BaseDirectory,"Assets",value?"Halloween.ico":"VortexPass.ico");
-                    if(File.Exists(iconPath)){
-                        Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(iconPath));
-                        var oldIcon=_trayIcon.Icon;_trayIcon.Icon=new System.Drawing.Icon(iconPath);oldIcon?.Dispose();
-                    }
                     break;
                 case "settings.appearance":
                     _settings.Theme = root.TryGetProperty("theme", out var appearanceTheme) && appearanceTheme.GetString() == "light" ? "light" : "dark";
@@ -778,6 +783,20 @@ public partial class MainWindow : Window
                 case "warp.profile.delete":
                     await DeleteWarpProfileAsync(root);
                     break;
+                case "warp.ai.check":
+                    var aiSite = root.GetProperty("site").GetString();
+                    if (aiSite is not ("chatgpt" or "gemini")) break;
+                    var targetUri = new Uri(aiSite == "chatgpt" ? "https://chatgpt.com/" : "https://gemini.google.com/");
+                    var activeProxy = GetWarpProxyUri();
+                    var detail = "Выборочный WARP не подключён";
+                    if (_warpStatus.State == WarpConnectionState.Connected && activeProxy is not null &&
+                        _proxyManager.IsOwnedPacApplied() && WarpRoutingPlanner.BuildPlan(_settings.Warp, WarpService.GetNetworkFingerprint()).ProxyDomains.Contains(targetUri.Host))
+                    {
+                        var siteResult = await _warpService.ProbeWebRouteAsync(targetUri, activeProxy, _lifetime.Token);
+                        detail = siteResult.Detail + (siteResult.Available ? ". Вход проверяется в браузере" : ". Маршрут можно изменить на прямой");
+                    }
+                    await PostUiAsync(new { type = "warp.ai.result", site = aiSite, detail });
+                    break;
                 case "warp.profile.toggle":
                     await ToggleWarpProfileAsync(root);
                     break;
@@ -821,6 +840,8 @@ public partial class MainWindow : Window
         _warpStatus = _warpStatus with { State = WarpConnectionState.Connecting, Detail = connected ? "Подготовка обхода WARP" : "WARP отключается", Progress = connected ? .05 : null };
         await PublishWarpStatusAsync();
         UpdateTrayState(_protectionRequested);
+        var mode = GetEffectiveWarpRoutingMode();
+        var adaptive = connected && (mode is "smart" or "proxy" || mode == "full" && WarpTransportPolicy.IsAutomatic(_settings.Warp));
         try
         {
             if (!connected)
@@ -833,12 +854,12 @@ public partial class MainWindow : Window
                     _warpStatus = await _warpService.GetStatusAsync(operationToken);
                 if (!_warpStatus.Registered)
                     throw new InvalidOperationException("Сначала выполните бесплатную регистрацию Consumer WARP во вкладке WARP.");
-                if(GetEffectiveWarpRoutingMode() is not ("smart" or "proxy"))
+                if (!adaptive)
                 {
                     await SetWarpBootstrapAsync(true, operationToken, telegramCompatibility: ShouldUseWarpForTelegram());
                     _warpStatus = await ApplyWarpClientPreferencesAsync(reconnect: false, operationToken);
                 }
-                await LogToUiAsync("info", GetEffectiveWarpRoutingMode() is "smart" or "proxy" ? "WARP: проверяем транспорт и фактический локальный прокси перед применением PAC." : "WARP bootstrap активен: применены узкие правила TCP/443, QUIC/443 и UDP/2408.");
+                await LogToUiAsync("info", adaptive ? "WARP: проверяем доступные транспорты и передачу данных." : "WARP bootstrap активен: применены узкие правила TCP/443, QUIC/443 и UDP/2408.");
             }
 
             var progress = new Progress<WarpStatus>(status =>
@@ -847,18 +868,26 @@ public partial class MainWindow : Window
                 _ = PublishWarpStatusAsync();
                 UpdateTrayState(_protectionRequested);
             });
-            _warpStatus = connected&&GetEffectiveWarpRoutingMode() is ("smart" or "proxy")
-                ?await ConnectSelectiveWarpAsync(operationToken)
+            _warpStatus = adaptive
+                ? await ConnectAdaptiveWarpAsync(mode is "smart" or "proxy", operationToken)
                 :await _warpService.SetConnectedAsync(connected, operationToken, progress);
-            if(!connected)_warpRouteConfirmed=false;
+            if (!connected)
+            {
+                _warpRouteConfirmed = false;
+                if (_warpStatus.State == WarpConnectionState.Disconnected)
+                    await RestoreStandaloneWarpEndpointAsync(operationToken);
+            }
             _settings.Warp.RequestedConnected = connected && _warpStatus.State == WarpConnectionState.Connected;
             _settings.Warp.DetectedCliPath = _warpStatus.CliPath ?? string.Empty;
             _settings.Warp.LastCheckedUtc = _warpStatus.CheckedAt;
             _settings.Warp.LastError = _warpStatus.Error ?? string.Empty;
             if (_warpStatus.State == WarpConnectionState.Connected)
             {
-                await SetWarpBootstrapAsync(true, operationToken, telegramCompatibility: ShouldUseWarpForTelegram());
-                await ApplyWarpRoutingAsync(operationToken);
+                if (!adaptive)
+                {
+                    await SetWarpBootstrapAsync(true, operationToken, telegramCompatibility: ShouldUseWarpForTelegram());
+                    await ApplyWarpRoutingAsync(operationToken);
+                }
                 await EnsureTelegramSmartRouteAsync(operationToken);
                 DnsOverrideService.InvalidateCache();
                 if(runDiagnostics) _warpDiagnostics = await _warpService.DiagnoseAsync(
@@ -884,6 +913,12 @@ public partial class MainWindow : Window
             await LogToUiAsync(_warpStatus.State == WarpConnectionState.Error ? "error" : "ok", _warpStatus.Detail);
         }
         catch(OperationCanceledException) when(operationToken.IsCancellationRequested){throw;}
+        catch (WarpProxyUnavailableException ex) when (ex.NativeRouteRestored)
+        {
+            _settings.Warp.LastError = ex.Message;
+            await _settingsStore.SaveAsync(_settings, operationToken);
+            await LogToUiAsync("warn", $"Предыдущее подключение WARP восстановлено. {ex.Message}");
+        }
         catch (Exception ex)
         {
             _warpStatus = _warpStatus with { State = WarpConnectionState.Error, Detail = ex.Message, Error = ex.Message, CheckedAt = DateTimeOffset.UtcNow };
@@ -2248,6 +2283,8 @@ public partial class MainWindow : Window
             }
         }
 
+        if (_warpStatus.State == WarpConnectionState.Disconnected)
+            await RestoreStandaloneWarpEndpointAsync(cancellationToken);
         _settings.Warp.RequestedConnected = false;
         _warpDiagnostics = null;
         _warpTelegramCompatibilityActive = false;
@@ -3006,7 +3043,6 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _startupConnectCts;
     private Task? _startupTask;
     private string? _startupConnectionError;
-    private bool _seasonalIcon=true;
     private async Task StartProtectionOnWindowsStartupAsync()
     {
         if(_startupConnectCts is not null)return;
@@ -4104,7 +4140,7 @@ public partial class MainWindow : Window
             WorkingDirectory = updaterTemp
         };
         if(_settings.Theme=="light")start.ArgumentList.Add("--light");
-        if(!_seasonalIcon)start.ArgumentList.Add("--standard");
+        start.ArgumentList.Add("--standard");
         start.ArgumentList.Add("--pid");
         start.ArgumentList.Add(Environment.ProcessId.ToString());
         start.ArgumentList.Add("--zip");
@@ -4172,7 +4208,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_applicationLogPath)!);
-            await File.WriteAllTextAsync(_applicationLogPath, $"{DateTimeOffset.Now:O} [INFO] VortexPass started. Сборка roblox-direct-v5-20261030.{Environment.NewLine}", _lifetime.Token);
+            await File.WriteAllTextAsync(_applicationLogPath, $"{DateTimeOffset.Now:O} [INFO] VortexPass started. Сборка windows-warp-adaptive-20261129.{Environment.NewLine}", _lifetime.Token);
         }
         catch { }
     }
@@ -4208,7 +4244,7 @@ public partial class MainWindow : Window
         else await ShutdownAsync();
     }
 
-    private void RestoreWindow()
+    internal void RestoreWindow()
     {
         ShowInTaskbar = true;
         Show();

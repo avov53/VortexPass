@@ -1,0 +1,9 @@
+[package]
+name = "vp-transport"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+boringtun.workspace = true
+rand_core.workspace = true
+
+tokio.workspace = true

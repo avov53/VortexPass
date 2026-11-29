@@ -134,7 +134,7 @@ public partial class MainWindow
         var control=candidates.FirstOrDefault(c=>c.Strategy==baseline);
         await PostUiAsync(new{type="youtube.advisor.status",state="complete",runId,startedAt=_youtubeStartedAt,revision=Interlocked.Increment(ref _youtubeRevision),readiness="ready",blockedReason=(string?)null,profileId=profile.Id,backupDirectory=backup,elapsedMs=watch.ElapsedMilliseconds,
             message=$"Измерено вариантов YouTube: {candidates.Count}. Исходный профиль восстановлен. Остальные сервисы не переподбирались.",firefox=FirefoxNetworkDiagnostics.Read(),
-            candidates=candidates.Select(c=>new{id=c.Id,label=c.Strategy.YouTube,source=c.Strategy==baseline?"current":c.Strategy.YouTubeParameters is null?"reserve":"ai",parameters=c.Strategy.YouTubeParameters,searchVersion=YoutubeParametersPolicy.SearchVersion,pageConfirmed=c.PageConfirmed,mediaConfirmed=c.MediaConfirmed,fullyConfirmed=c.FullyConfirmed,samples=c.Samples.Count,latencyMs=c.MedianMs,pageMs=c.PageMedianMs,
+            candidates=candidates.Select(c=>new{id=c.Id,label=StrategyCatalog.Label(c.Strategy.YouTube),source=c.Strategy==baseline?"current":StrategyCatalog.IsCatalog(c.Strategy.YouTube)?"catalog":c.Strategy.YouTubeParameters is null?"reserve":"ai",parameters=c.Strategy.YouTubeParameters,searchVersion=YoutubeParametersPolicy.SearchVersion,pageConfirmed=c.PageConfirmed,mediaConfirmed=c.MediaConfirmed,fullyConfirmed=c.FullyConfirmed,samples=c.Samples.Count,latencyMs=c.MedianMs,pageMs=c.PageMedianMs,
                 canApply=control is not null&&YoutubePersonalizedSearch.Improves(control,c),
                 groups=c.Samples.SelectMany((s,i)=>(s.Groups??[]).Select(g=>new{id=g.Id,state=g.State,detail=$"Замер {i+1}: {g.Detail}"}))})});
     }

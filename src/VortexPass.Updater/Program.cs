@@ -22,7 +22,7 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        using var window=new UpdateWindow(args.Contains("--light"),!args.Contains("--standard"));
+        using var window=new UpdateWindow(args.Contains("--light"));
         if(args.Length>=2&&args[0]=="--render-preview")
         {window.Stage("Проверяем комплект обновления…\nНастройки и подключения остаются без изменений.");await window.SavePreview(Path.GetFullPath(args[1]));return 0;}
         Arguments? input = null;

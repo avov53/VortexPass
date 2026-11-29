@@ -52,51 +52,91 @@ public sealed class LlamaLocalStrategyModel(string directory) : ILocalStrategyMo
                 (experimental ? "Previous candidates failed some tests. Suggest bounded tcpRepeats, quicRepeats and overlap from the schema. "
                     : personalized?"Use only the structured YouTube parameters from the schema. Keep tuning equal to preferredTuning. ":"Use only verified blocks. Keep tuning equal to preferredTuning. Start with baseline when uncertain. ") +
                 "<|im_end|>\n<|im_start|>user\n" + context + "<|im_end|>\n<|im_start|>assistant\n";
-            if(personalized)prompt="<|im_start|>system\nReturn only a JSON array of up to "+(request.SearchMode=="extended"?"five":"two")+" distinct YouTube candidates. Integer codes: t=0 split,1 reverse,2 fake+split,3 fake+reverse; s=0 first byte,1 middle SNI,2 both; r=fake repeats; q=QUIC repeats. Use measured network failures and timings to choose. No overlap. Do not invent measurements. youtube-tls is a separate program fallback.\n<|im_end|>\n<|im_start|>user\n"+context+"<|im_end|>\n<|im_start|>assistant\n";
-            var start = new ProcessStartInfo(System.IO.Path.Combine(directory, "llama-cli.exe"))
-            {
-                WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-            };
-            // This pinned Windows runtime uses narrow file APIs. A relative ASCII
-            // model name plus Unicode-safe Process working directory also works
-            // under C:\Users\Роман and needs no temporary prompt files.
-            foreach (var arg in new[] { "-m", ModelFile, "-p", prompt,
-                "-no-cnv", "--no-display-prompt", "--simple-io", "--no-warmup",
-                "-c", personalized?"1024":"2048", "-n", personalized?(request.SearchMode=="extended"?"320":"160"):"768", "-t", Math.Clamp(Environment.ProcessorCount / 2, 1, 4).ToString(),
-                "--temp", "0.15", "--seed", "42", "--json-schema", AdvisorStrategyPolicy.ModelSchema(request.Level, experimental,personalized,request.SearchMode=="extended"?5:2) })
-                start.ArgumentList.Add(arg);
-            // Environment variables must not turn local inference into remote RPC/model fetching.
-            foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("LLAMA_", StringComparison.OrdinalIgnoreCase)).ToArray())
-                start.Environment.Remove(key);
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить локальную модель.");
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(90));
-            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var errors = process.StandardError.ReadToEndAsync(timeout.Token);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-                var result = await output;
-                await errors; // drain both pipes; do not publish prompts or raw model output to logs
-                if (process.ExitCode != 0) throw new InvalidOperationException($"Локальная модель завершилась с кодом {process.ExitCode}.");
-                if (result.Length > 32_768) throw new JsonException("Ответ локальной модели слишком большой.");
-                return personalized?AdvisorStrategyPolicy.ParseYoutubeOutput(ExtractJson(result),request):AdvisorStrategyPolicy.ParseModelOutput(ExtractJson(result), request.Level, experimental);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new TimeoutException("Локальная модель не завершила подбор за 90 секунд.");
-            }
-            finally
-            {
-                if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(CancellationToken.None); }
-                try { await Task.WhenAll(output, errors); } catch (OperationCanceledException) { }
-            }
+            if(personalized)prompt="<|im_start|>system\nReturn only a JSON array of up to "+(request.SearchMode=="extended"?"five":"two")+" distinct YouTube candidates. Integer codes: t=0 split,1 reverse,2 fake+split,3 fake+reverse; s=0 first byte,1 middle SNI,2 both; r=fake repeats; q=QUIC repeats; h=TLS template (0 Google,1 max,2 4pda). Use measured network failures and timings to choose. No overlap. Do not invent measurements. youtube-tls is a separate program fallback.\n<|im_end|>\n<|im_start|>user\n"+context+"<|im_end|>\n<|im_start|>assistant\n";
+            var schema = AdvisorStrategyPolicy.ModelSchema(request.Level, experimental, personalized, request.SearchMode=="extended"?5:2);
+            var result = await RunPromptAsync(prompt, schema, personalized?"1024":"2048",
+                personalized?(request.SearchMode=="extended"?"320":"160"):"768", cancellationToken);
+            return personalized ? AdvisorStrategyPolicy.ParseYoutubeOutput(result, request)
+                : AdvisorStrategyPolicy.ParseModelOutput(result, request.Level, experimental);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    public async Task<WarpTransportVariant> ProposeWarpAsync(IReadOnlyList<WarpTransportVariant> routes,
+        IReadOnlyList<WarpTrialFeedback> feedback, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            await VerifyBundleAsync(cancellationToken);
+            static string Transport(WarpTransportVariant route) =>
+                route.Protocol == "wireguard" ? "wg" : route.Masque == "h2-only" ? "h2" : "h3";
+            var candidates = string.Join("\n", routes.Select((route, id) =>
+                $"{id} {Transport(route)} {route.Endpoint?.Authority ?? "auto"}"));
+            var attempts = string.Join("\n", feedback.TakeLast(2).Select(result =>
+                $"{Transport(result.Variant)} {result.Variant.Endpoint?.Authority ?? "auto"} " +
+                $"{result.Variant.Bootstrap.Split('/')[^1]} {result.Stage}/{result.Failure} " +
+                $"seen={string.Join(",", result.ObservedEndpoints.Take(1))} {result.ObservedTransport}"));
+            var prompt = "<|im_start|>system\nChoose untested [route,repeats,cutoff,ttl,any]. h2 or native: [route,0,0,0,0]. " +
+                "UDP: repeats 2..11; cutoff 0=n2,1=n3,2=d2; ttl 0=default,1=3,2=5,3=auto; any 1 only for explicit endpoint. " +
+                "Avoid failed routes and blocks.\n<|im_end|>\n<|im_start|>user\n" +
+                "Routes:\n" + candidates + "\nFailed:\n" + attempts + "<|im_end|>\n<|im_start|>assistant\n";
+            var json = await RunPromptAsync(prompt, WarpUdpCatalog.ModelSchema(routes.Count), "512", "18", cancellationToken, fastBatch: true);
+            return WarpAdaptiveSearch.ParseProposal(json, routes);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<string> RunPromptAsync(string prompt, string schema, string contextSize, string tokens,
+        CancellationToken cancellationToken, bool fastBatch = false)
+    {
+        var start = new ProcessStartInfo(System.IO.Path.Combine(directory, "llama-cli.exe"))
+        {
+            WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        // This pinned Windows runtime uses narrow file APIs. A relative ASCII
+        // model name plus Unicode-safe Process working directory also works
+        // under C:\Users\Роман and needs no temporary prompt files.
+        foreach (var arg in new[] { "-m", ModelFile, "-p", prompt,
+            "-no-cnv", "--no-display-prompt", "--simple-io", "--no-warmup",
+            "-c", contextSize, "-n", tokens, "-t", Math.Clamp(Environment.ProcessorCount / 2, 1, 4).ToString(),
+            "--temp", "0.15", "--seed", "42", "--json-schema", schema })
+            start.ArgumentList.Add(arg);
+        if (fastBatch)
+        {
+            start.ArgumentList.Add("-tb");
+            start.ArgumentList.Add(Math.Clamp(Environment.ProcessorCount, 1, 8).ToString());
+        }
+        // Environment variables must not turn local inference into remote RPC/model fetching.
+        foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("LLAMA_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(key);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить локальную модель.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(90));
+        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+            var result = await output;
+            await errors; // drain both pipes; do not publish prompts or raw model output to logs
+            if (process.ExitCode != 0) throw new InvalidOperationException($"Локальная модель завершилась с кодом {process.ExitCode}.");
+            if (result.Length > 32_768) throw new JsonException("Ответ локальной модели слишком большой.");
+            return ExtractJson(result);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Локальная модель не завершила подбор за 90 секунд.");
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(CancellationToken.None); }
+            try { await Task.WhenAll(output, errors); } catch (OperationCanceledException) { }
         }
     }
 

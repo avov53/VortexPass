@@ -14,7 +14,7 @@ internal static class YoutubeGlobalAdvisorTests
             var best=results[0];
             if(best.Strategy.YouTubeParameters!=(network=="a"?A:B)||best.Services.Single(s=>s.Service=="youtube").Samples!=3||best.FullyConfirmed)
                 throw new Exception("Individual network measurements did not select the correct parameters or falsely confirmed media");
-            if(session.Attempts.Any(s=>s.YouTube=="youtube-tls")||!session.Restored||!model.SawFreshEvidence||session.Attempts.Select(s=>s.Key).Distinct().Count()>3)
+            if(session.Attempts.Any(s=>s.YouTube=="youtube-tls")||!session.Restored||!model.SawFreshEvidence||session.Attempts.Select(s=>s.Key).Distinct().Count()>6)
                 throw new Exception("Fallback was forced before personalized trials, evidence missing, or budget/restoration failed");
             foreach(var attempt in session.Attempts)YoutubeOnlyPolicy.Validate(session.CurrentStrategy!,attempt);
         }

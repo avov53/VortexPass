@@ -199,6 +199,8 @@ public partial class MainWindow
                 h.CheckedAt > DateTimeOffset.UtcNow.AddDays(-7)).OrderByDescending(h => h.CheckedAt)
                 .SelectMany(h => h.Recommendations).Where(r => r.ProbeVersion == RouteProbePolicy.Version&&(r.Strategy.YouTubeParameters is null||r.YoutubeSearchVersion==YoutubeParametersPolicy.SearchVersion)&&(!r.Services.Any(s=>s.Service=="youtube")||r.YoutubeProbeVersion==YoutubeOnlyPolicy.ProbeVersion)).Take(3).ToArray();
             await LogToUiAsync("info", $"Локальный ИИ: {request.Provider}; уровень {LevelDisplayName(request.Level)}. Провайдер указан вручную.");
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var initialCpu = process.TotalProcessorTime;
             var advisor = new LocalStrategyAdvisor(_localStrategyModel);
             var recommendations = await advisor.RunAsync(request, async token =>
             {
@@ -212,6 +214,8 @@ public partial class MainWindow
                 _ = LogToUiAsync("info", $"ИИ этап {progress.State} ({runWatch.Elapsed.TotalSeconds:F1} с): {progress.Message}");
             }, history, _advisorCts.Token);
 
+            process.Refresh();
+            await LogToUiAsync("info", $"Подбор: {runWatch.Elapsed.TotalSeconds:F1} с, CPU приложения {(process.TotalProcessorTime-initialCpu).TotalSeconds:F2} с, память {process.WorkingSet64/1048576} МиБ, подтверждено вариантов {recommendations.Count(r => r.FullyConfirmed)}");
             recommendations=recommendations.Select(r=>r with{WarpProofKey=_advisorWarpProofKey,YoutubeRuleSignature=r.Services.Any(s=>s.Service=="youtube")?YoutubeOnlyPolicy.Signature(request.PreserveNonYoutube?
                 WinwsProfileComposer.ComposeYoutubeOnly(_components.GetArguments("dpi"),CurrentAdvisorStrategy()??new(){Level=request.Level,Tuning=request.PreferredTuning},r.Strategy):ComposeAdvisorCommand(r.Strategy)):null}).ToArray();
             _settings.LocalAdvisor.History.Insert(0, new(request.NetworkKey, request.Provider, request.Mode,
@@ -271,9 +275,10 @@ public partial class MainWindow
         }
     }
 
+    private bool _applyingRecommendation;
     private async Task ApplyAdvisorRecommendationAsync(string? id)
     {
-        if (_advisorRunning || _protectionTransitioning || _warpMediaCts is not null) return;
+        if (_applyingRecommendation || _advisorRunning || _protectionTransitioning || _warpMediaCts is not null) return;
         var run = _settings.LocalAdvisor.History.FirstOrDefault(h => h.Recommendations.Any(r => r.Id == id));
         var chosen = run?.Recommendations.FirstOrDefault(r => r.Id == id);
         if (chosen is null || chosen.ProbeVersion != RouteProbePolicy.Version || run is null || run.NetworkKey != CurrentNetworkKey() || run.Level != _settings.BypassLevel ||
@@ -288,8 +293,19 @@ public partial class MainWindow
             null, null, mobileCompatibilityMode: run.Mode == "mobile", advisorStrategy: chosen.Strategy);
         var savedSettings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(_settings))!;
         var wasRunning = _components.GetStatuses().Any(s => s.Id == "dpi" && s.State == ServiceState.Running);
+        var request = new AdvisorRequest(run.Level, run.Provider, run.NetworkKey, run.Mode,
+            LocalAdvisorServiceIds(), _settings.BypassTuning, _settings.GameFilter.RobloxAssetsMode, _settings.TelegramWebRoute);
+        _applyingRecommendation = true;
+        IReadOnlyList<AdvisorServiceEvidence> baseline = [];
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(65));
+        var changed = false;
         try
         {
+            if (wasRunning)
+                baseline = await new AdvisorTrialSession(this, request).CheckCurrentSamplesAsync(1, deadline.Token);
+            if (wasRunning && !ProtectionRouteRunning()) throw new OperationCanceledException("Профиль остановлен");
+            changed = true;
             _settings.LocalAdvisor.AppliedStrategy = chosen.Strategy;
             _settings.LocalAdvisor.AppliedNetworkKey = run.NetworkKey;
             _settings.LocalAdvisor.AppliedMode = run.Mode;
@@ -297,7 +313,15 @@ public partial class MainWindow
             await ApplyProfilesAsync();
             if (!_components.GetStatuses().Any(s => s.Id == "dpi" && s.State == ServiceState.Running))
                 throw new InvalidOperationException("Не удалось применить рекомендацию.");
-            await _settingsStore.SaveAsync(_settings);
+            var verification = new AdvisorTrialSession(this, request);
+            var measured = await verification.CheckCurrentSamplesAsync(3, deadline.Token);
+            if (!measured.Any(s => s.Confirmed) || chosen.Services.Concat(baseline).Where(s => s.Confirmed)
+                .Any(expected => !measured.Any(s => s.Service == expected.Service && s.Confirmed)))
+                throw new InvalidOperationException("Итоговая проверка профиля не подтвердила маршрут.");
+            if (baseline.Count > 0 && measured.Count(s => s.Confirmed) <= baseline.Count(s => s.Confirmed)
+                && !measured.Any(s => s.Groups?.Any(g => g.State == "confirmed" &&
+                    baseline.FirstOrDefault(b => b.Service == s.Service)?.Groups?.Any(b => b.Id == g.Id && b.State == "confirmed") != true) == true))
+                throw new InvalidOperationException("Улучшение не подтверждено. Сохранён исходный профиль.");
             var selectedConnection = _settings.SavedConnections.FirstOrDefault(p => p.Id == _settings.SelectedConnectionId);
             if (selectedConnection is not null)
             {
@@ -313,14 +337,21 @@ public partial class MainWindow
                 await _settingsStore.SaveAsync(_settings);
                 await PublishConnectionsAsync();
             }
+            else await _settingsStore.SaveAsync(_settings);
         }
         catch
         {
+            if (!changed) throw;
             _settings = savedSettings;
-            await _settingsStore.SaveAsync(_settings, CancellationToken.None);
-            if (wasRunning) await ApplyProfilesAsync();
+            try
+            {
+                if (wasRunning && _protectionRequested) await ApplyProfilesAsync();
+                else await StopProtectionAsync();
+            }
+            finally { await _settingsStore.SaveAsync(_settings, CancellationToken.None); }
             throw;
         }
+        finally { _applyingRecommendation = false; }
         await PublishProfileStatusAsync();
         await PublishLocalAdvisorStatusAsync();
         await LogToUiAsync("info", chosen.FullyConfirmed ? "Применён проверенный ИИ-вариант." : $"Применён частично подтверждённый ИИ-вариант: {chosen.Reason}");
@@ -386,6 +417,10 @@ public partial class MainWindow
         public AdvisorTrialSession(MainWindow owner, AdvisorRequest request)
         {
             _owner = owner; _request = request;
+            _warpServices = owner._settings.CurrentSiteRules
+                .Where(rule => rule.Connection is "warpProxy" or "warpSystem")
+                .Select(rule => "site-rule:" + rule.Id).ToHashSet(StringComparer.Ordinal);
+            if (request.TelegramWebRoute == "warpProxy") _warpServices.Add("telegram");
             _wasRunning = owner._protectionRequested && owner.ProtectionRouteRunning();
             _originalDpiRunning=owner._components.GetStatuses().Any(s=>s.Id=="dpi"&&s.State==ServiceState.Running);
             _controlStrategy = owner.CurrentAdvisorStrategy() ?? new() { Level=request.Level,Tuning=request.PreferredTuning };
@@ -396,6 +431,9 @@ public partial class MainWindow
             _originalSettings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(owner._settings))
                 ?? throw new InvalidOperationException("Не удалось сохранить исходные настройки.");
         }
+
+        private readonly HashSet<string> _warpServices;
+        private string? _warpFailure;
 
         public async Task PrepareAsync(CancellationToken token)
         {
@@ -408,7 +446,18 @@ public partial class MainWindow
                 await _owner.ConfirmAdvisorDnsAsync(_request,token);
                 return;
             }
-            await _owner.PrepareConnectionWarpAsync(token);
+            try { await _owner.PrepareConnectionWarpAsync(token); }
+            catch (WarpProxyUnavailableException ex) when (!token.IsCancellationRequested &&
+                _owner._connectionOriginalWarp is not null && !_owner._connectionWarpWasConnected &&
+                _request.Services.Any(id => !_warpServices.Contains(id) && id is not ("discord-voice" or "telegram-desktop" or "deadbydaylight")))
+            {
+                await _owner.RestoreConnectionWarpAsync(token);
+                if (_owner._warpStatus.State != WarpConnectionState.Disconnected || _owner._proxyManager.IsOwnedPacApplied())
+                    throw new IOException("Не удалось подтвердить восстановление сети после отказа WARP.", ex);
+                _warpFailure = ex.Message;
+                _owner._advisorWarpProofKey = null;
+                await _owner.LogToUiAsync("warn", $"WARP: {_warpFailure} Продолжаем проверку независимых сервисов.");
+            }
             _owner.CancelMobileTelegramOptimization();
             _owner.CancelPendingProfileWork();
             var lists = await _owner._domainLists.WriteAsync(_owner._settings.CustomBypassDomains, _owner._settings.ExcludedDomains, token);
@@ -441,7 +490,7 @@ public partial class MainWindow
 
         private async Task CacheWarpEvidenceAsync(CancellationToken token)
         {
-            if(_request.TelegramWebRoute=="warpProxy"&&_request.Services.Contains("telegram"))
+            if(_warpFailure is null && _request.TelegramWebRoute=="warpProxy"&&_request.Services.Contains("telegram"))
             {
                 var checks=new List<ServiceHealthResult>();
                 for(var i=0;i<3;i++)
@@ -461,7 +510,21 @@ public partial class MainWindow
         public async Task<IReadOnlyList<AdvisorServiceEvidence>> TestSamplesAsync(AdvisorStrategySpec strategy,int samples,CancellationToken token)
         {_samples=samples;return await TestAsync(strategy,token);}
         public async Task<IReadOnlyList<AdvisorServiceEvidence>> CheckCurrentSamplesAsync(int samples,CancellationToken token)
-        {_samples=samples;return await CheckCurrentAsync(token);}
+        {
+            _samples=samples;
+            if(_request.Services.Contains("roblox"))
+            {
+                using var playerDeadline=CancellationTokenSource.CreateLinkedTokenSource(token);playerDeadline.CancelAfter(TimeSpan.FromSeconds(8));
+                try
+                {
+                    var player=await RobloxContentProbeService.DiagnosePlayerAsync(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Roblox","logs"),playerDeadline.Token);
+                    await _owner.LogToUiAsync("info","Roblox Player: "+player.Detail);
+                }
+                catch(Exception ex)when(!token.IsCancellationRequested&&ex is IOException or UnauthorizedAccessException or OperationCanceledException)
+                {await _owner.LogToUiAsync("info","Roblox Player: реальные ресурсы пока не подтверждены; картинки сайта не заменяют проверку моделей.");}
+            }
+            return await CheckCurrentAsync(token);
+        }
         public async Task<IReadOnlyList<AdvisorServiceEvidence>> CheckCurrentAsync(CancellationToken token)
         {
             _baselineOnly = true;
@@ -498,6 +561,8 @@ public partial class MainWindow
                 !(id == "telegram" && !_owner._settings.Profiles.TelegramWeb)).ToArray();
             async Task<ServiceHealthResult> Probe(string id)
             {
+                if (_warpFailure is not null && _warpServices.Contains(id))
+                    return new(id, ServiceHealthState.HttpUnavailable, _warpFailure, ContentConfirmed: false);
                 if(id=="telegram"&&_request.TelegramWebRoute=="warpProxy")
                 {
                     if(_warpEvidence is not null)return new(id,_warpEvidence.Confirmed?ServiceHealthState.Healthy:ServiceHealthState.Partial,_warpEvidence.Detail,_warpEvidence.LatencyMs,ContentConfirmed:_warpEvidence.Confirmed,Groups:_warpEvidence.Groups,SystemDnsReady:true);
@@ -540,7 +605,13 @@ public partial class MainWindow
                 {
                     token.ThrowIfCancellationRequested();
                     if (sample > 0) await Task.Delay(400, token);
-                    rounds.Add(await Task.WhenAll(ids.Select(Probe)));
+                    using var limiter = new SemaphoreSlim(4);
+                    rounds.Add(await Task.WhenAll(ids.Select(async id =>
+                    {
+                        await limiter.WaitAsync(token);
+                        try { return await Probe(id); }
+                        finally { limiter.Release(); }
+                    })));
                 }
                 return rounds.ToArray();
             }
@@ -554,9 +625,12 @@ public partial class MainWindow
                     if(_owner.AdvisorServiceDnsHosts(round[i].Id).Any(h=>after.Contains(h,StringComparer.OrdinalIgnoreCase)))
                         round[i]=round[i] with {State=ServiceHealthState.DnsUnavailable,ContentConfirmed=false,SystemDnsReady=false,Detail="DNS отказал во время замеров; результат DPI не подтверждён"};
             }
+            if (_request.NetworkKey != _owner.CurrentNetworkKey()) throw new OperationCanceledException("Сеть изменилась", token);
             var stillRunning = _owner.ProtectionRouteRunning();
             var results = ids.Select(id =>
             {
+                if (_warpFailure is not null && _warpServices.Contains(id))
+                    return new AdvisorServiceEvidence(id, "warpUnavailable", false, _warpFailure, null, null, 0);
                 if(id=="telegram"&&_request.TelegramWebRoute=="warpProxy"&&_warpEvidence is not null)return _warpEvidence;
                 var samples = rounds.Select(round => round.Single(r => r.Id == id)).ToArray();
                 var last = samples[^1];

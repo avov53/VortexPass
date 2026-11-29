@@ -1,0 +1,26 @@
+[package]
+name = "vp-masque"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+[dependencies]
+vp-https-path = { path = "../https-path" }
+tokio = { version = "1", features = ["rt","macros","net","io-util","sync","time"] }
+tokio-util = "0.7"
+serde_json = "1"
+base64 = "0.22"
+bytes = "1"
+h2 = "0.4"
+http = "1"
+rcgen = { version = "0.14", default-features = false, features = ["ring","pem","crypto"] }
+rustls = { version = "0.23", default-features = false, features = ["ring","std","tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring","tls12"] }
+x509-parser = "0.18"
+pem = "3"
+vp-warp-registration = { path = "../warp-registration" }
+[dev-dependencies]
+vp-transport = { path = "../transport" }
+rand_core.workspace = true
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp"] }
+webpki-roots = "1"
+

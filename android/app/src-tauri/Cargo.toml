@@ -1,0 +1,48 @@
+[package]
+name = "app"
+version = "0.1.14"
+description = "A Tauri App"
+authors = ["you"]
+license = ""
+repository = ""
+edition = "2024"
+rust-version = "1.90"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+tauri = { version = "2.12.5", features = [] }
+tauri-plugin-log = "2"
+
+[workspace]
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+libc = "0.2"
+boringtun = "=0.7.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio-util = "0.7"
+base64 = "0.22"
+rand_core = { version = "0.6", features = ["getrandom"] }
+vp-transport = { path = "../../crates/transport" }
+vp-warp-registration = { path = "../../crates/warp-registration" }
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+
+vp-endpoint-scanner = { path = "../../crates/endpoint-scanner" }
+
+vp-masque = { path = "../../crates/masque" }
+
+vp-https-path = { path = "../../crates/https-path" }
+
+

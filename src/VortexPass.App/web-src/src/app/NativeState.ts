@@ -160,7 +160,7 @@ interface CompatibilityInfo {
   pinnedIpDetail?: string;
   routes?: Record<string, { strategy?: string; route?: string; state?: string; detail?: string; checkedAt?: string }>;
 }
-interface AdvisorCandidate { id?: string; level: string; tuning: number; mode?: "standard" | "mobile"; label: string; healthy: number; total: number; latencyMs: number | null; jitterMs?: number | null; fullyConfirmed?: boolean; summary: string; score?: number; source?: string; services?: { service: string; confirmed: boolean; detail: string; groups?: {id:string;state:string;detail:string}[] }[] }
+interface AdvisorCandidate { id?: string; level: string; tuning: number; mode?: "standard" | "mobile"; label: string; healthy: number; total: number; latencyMs: number | null; jitterMs?: number | null; fullyConfirmed?: boolean; summary: string; score?: number; source?: string; services?: { service: string; state: string; confirmed: boolean; detail: string; groups?: {id:string;state:string;detail:string}[] }[] }
 interface AdvisorModelInfo { provider: string; providers: string[]; model: { ready: boolean; name: string; detail: string } }
 interface AdvisorInfo {
   phase?:number; elapsedMs?:number; remainingMs?:number;
