@@ -37,7 +37,7 @@ internal static class SelectiveWarpTests
             automatic[0] == new WarpTransportVariant("masque", "h3-only", "none") && automatic[1].Bootstrap=="strong",
             "Local proxy must use MASQUE HTTP/3 and try the unmodified route first");
         var strong=WinwsProfileComposer.ComposeWarpBootstrap("strong");
-        Check(strong.Contains("162.159.198.2")&&strong.Contains("2606:4700:103::2")&&strong.Contains("--filter-l7=quic,unknown")&&strong.Contains("--dpi-desync-cutoff=n8"),"Observed consumer QUIC endpoint is not protected");
+        Check(strong.Contains("162.159.198.2")&&strong.Contains("2606:4700:103::2")&&strong.Contains("--filter-l7=quic,unknown")&&strong.Contains("--out-range=-n8"),"Observed consumer QUIC endpoint is not protected");
         Check(strong.Split(" --new ").Where(s=>s.Contains("--filter-udp=")).All(s=>s.Contains("--ipset-ip=")),"Strong WARP rule intercepts unrelated game UDP");
         Check(!strong.Contains("12000-65000")&&!strong.Contains("--hostlist-auto"),"Strong bootstrap expanded outside WARP");
         Check(DefaultDomainLists.CreateExclusions().Contains("consumer-masque-proxy.cloudflareclient.com"),"Main protection may interfere with the separate WARP bootstrap");
@@ -111,7 +111,7 @@ internal static class SelectiveWarpTests
         {
             var alternate=WinwsProfileComposer.ComposeWarpBootstrap(tcp);
             Check(alternate[alternate.IndexOf(" --new ",StringComparison.Ordinal)..]==defaultBootstrap[defaultBootstrap.IndexOf(" --new ",StringComparison.Ordinal)..],"Registration alternative changed UDP rules");
-            Check(alternate.Contains("--hostlist=files\\list-warp.txt")&&alternate.Contains("--dpi-desync-cutoff=n3"),"Registration alternative widened TCP scope");
+            Check(alternate.Contains("--hostlist=files\\list-warp.txt")&&alternate.Contains("--out-range=-n3"),"Registration alternative widened TCP scope");
         }
         Check(WarpService.IsOfficialInstallerUri(new Uri("https://downloads.cloudflareclient.com/v1/download/windows/ga")),"Official installer redirect rejected");
         Check(WarpService.IsOfficialInstallerUri(new Uri("https://downloads.cloudflareclient.com/v1/download/windows/version/2026.8.2115.0")),"Versioned installer redirect rejected");

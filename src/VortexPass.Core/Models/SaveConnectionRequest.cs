@@ -30,7 +30,8 @@ public sealed class SaveConnectionRequest
             TelegramWebRoute = request.TelegramWebRoute,
             Id = string.IsNullOrEmpty(request.Id) ? Guid.NewGuid().ToString("D") : request.Id,
             Name = request.Name, Provider = request.Provider, Services = request.Services, Games = request.Games, Domains = request.Domains,
-            Level = request.Level, Tuning = request.Tuning, SiteRules=request.SiteRules
+            Level = request.Level, Tuning = request.Tuning, SiteRules=request.SiteRules,
+            EngineVersion = (int)VortexPass.Core.Services.DpiEngineRegistry.DefaultKind
         };
     }
 }

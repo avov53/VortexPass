@@ -96,8 +96,16 @@ if not exist "%STAGING%\assets\external-components.json" (
   echo ERROR: component manifest was not copied.
   goto :error
 )
-if not exist "%STAGING%\bin\winws.exe" (
-  echo ERROR: winws component files were not copied.
+if not exist "%STAGING%\bin\winws2.exe" (
+  echo ERROR: winws2.exe was not copied.
+  goto :error
+)
+if not exist "%STAGING%\bin\lua\zapret-lib.lua" (
+  echo ERROR: winws2 Lua libraries were not copied.
+  goto :error
+)
+if not exist "%STAGING%\bin\lua\blobs.lua" (
+  echo ERROR: winws2 Lua blobs definition was not copied.
   goto :error
 )
 if not exist "%STAGING%\bin\TgWsProxyHeadless\TgWsProxyHeadless.exe" (
@@ -128,7 +136,7 @@ echo Build complete:
 echo %DIST%
 echo Start the application with: VortexPass.exe
 echo.
-echo Verified winws, WinDivert and Telegram Desktop headless WS Proxy files were included in dist\bin.
+echo Verified winws2, Lua scripts, WinDivert and Telegram Desktop headless WS Proxy files were included in dist\bin.
 exit /b 0
 
 :error

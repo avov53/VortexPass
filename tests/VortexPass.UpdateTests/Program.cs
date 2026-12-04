@@ -7,7 +7,15 @@ using VortexPass.Core.Services;
 var root=Path.GetFullPath(Path.Combine("artifacts","update-tests",Guid.NewGuid().ToString("N")));Directory.CreateDirectory(root);
 var staging=Path.Combine(root,"staging");var target=Path.Combine(root,"target");Directory.CreateDirectory(staging);Directory.CreateDirectory(target);
 File.WriteAllText(Path.Combine(staging,"VortexPass.exe"),"fixture-0.0.9");File.WriteAllText(Path.Combine(staging,"new.txt"),"new");
+Directory.CreateDirectory(Path.Combine(staging,"bin","lua"));
+File.WriteAllText(Path.Combine(staging,"bin","winws2.exe"),"winws2-0.0.9");
+File.WriteAllText(Path.Combine(staging,"bin","lua","zapret-lib.lua"),"lua-lib-0.0.9");
+File.WriteAllText(Path.Combine(staging,"bin","lua","blobs.lua"),"blobs-0.0.9");
 File.WriteAllText(Path.Combine(target,"VortexPass.exe"),"fixture-0.0.8");File.WriteAllText(Path.Combine(target,"settings.json"),"private-fixture");
+Directory.CreateDirectory(Path.Combine(target,"bin","lua"));
+File.WriteAllText(Path.Combine(target,"bin","winws2.exe"),"winws2-0.0.8");
+File.WriteAllText(Path.Combine(target,"bin","lua","zapret-lib.lua"),"lua-lib-0.0.8");
+File.WriteAllText(Path.Combine(target,"bin","lua","stale-old.lua"),"stale-lua");
 var zip=Path.Combine(root,"future.zip");ZipFile.CreateFromDirectory(staging,zip);var bytes=File.ReadAllBytes(zip);var hash=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 var handler=new FixtureHttp(bytes,hash);var service=new GitHubUpdateService(new HttpClient(handler));
 var available=await service.CheckAsync(new Version(0,0,8));Require(available.State==UpdateState.Available&&available.Release?.Version==new Version(0,0,9),"0.0.8 did not discover next version");
@@ -18,9 +26,15 @@ Require((await service.CheckAsync(new Version(0,0,10))).State==UpdateState.Curre
 handler.ReleaseTag="v0.0.9";
 var download=await service.DownloadAsync(available.Release!);Require(await HashVerifier.MatchesAsync(download.ZipPath,hash),"Download hash failed");
 handler.Hash=new string('0',64);var rejected=false;try{await service.DownloadAsync(available.Release!);}catch(InvalidDataException){rejected=true;}Require(rejected,"Corrupt ZIP accepted");
-var corrupted=false;try{UpdateFileInstaller.Install(staging,target,_=>{},(from,to)=>{if(!corrupted&&from.StartsWith(staging)&&to.EndsWith("VortexPass.exe")){corrupted=true;File.WriteAllText(to,"partial");throw new IOException("simulated disk failure");}File.Copy(from,to,true);});}catch(IOException){}
+var corrupted=false;try{UpdateFileInstaller.Install(staging,target,_=>{},(from,to)=>{if(!corrupted&&from.StartsWith(staging)&&to.EndsWith("zapret-lib.lua")){corrupted=true;File.WriteAllText(to,"partial-lua");throw new IOException("simulated disk failure");}File.Copy(from,to,true);});}catch(IOException){}
 Require(corrupted&&File.ReadAllText(Path.Combine(target,"VortexPass.exe"))=="fixture-0.0.8","Partially overwritten binary was not rolled back");
+Require(File.ReadAllText(Path.Combine(target,"bin","winws2.exe"))=="winws2-0.0.8","winws2.exe was not rolled back");
+Require(File.ReadAllText(Path.Combine(target,"bin","lua","zapret-lib.lua"))=="lua-lib-0.0.8","lua script was not rolled back");
+Require(File.ReadAllText(Path.Combine(target,"bin","lua","stale-old.lua"))=="stale-lua","stale lua script was not restored on rollback");
 UpdateFileInstaller.Install(staging,target,_=>{});Require(File.ReadAllText(Path.Combine(target,"VortexPass.exe"))=="fixture-0.0.9","Next version was not installed");
+Require(File.ReadAllText(Path.Combine(target,"bin","winws2.exe"))=="winws2-0.0.9","winws2.exe was not updated");
+Require(File.ReadAllText(Path.Combine(target,"bin","lua","blobs.lua"))=="blobs-0.0.9","new lua script was not installed");
+Require(!File.Exists(Path.Combine(target,"bin","lua","stale-old.lua")),"stale lua script remained after update");
 Require(File.ReadAllText(Path.Combine(target,"settings.json"))=="private-fixture","Private settings modified");
 Console.WriteLine("PASS 0.0.8 -> simulated 0.0.9: discovery, same-version gate, download SHA-256, rejection, partial-write rollback, installation and settings preservation. No live application/network settings touched.");
 static void Require(bool b,string m){if(!b)throw new Exception(m);}

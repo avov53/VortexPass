@@ -28,14 +28,14 @@ internal static class LocalAdvisorTests
     {
         var adaptive = new AdvisorStrategySpec { Level = "medium", RouteTemplate = "narrow", YouTubeTransport = "http2", DiscordVoice = "direct" };
         var narrow = WinwsProfileComposer.Compose(new() { YouTube = true, Discord = true, TelegramWeb = true }, "medium", new(), null, null, advisorStrategy: adaptive);
-        Check(!narrow.Contains("ACTIVE_DISCORD_UDP") && !narrow.Contains("list-telegram-ipset"), "Unified direct template captured voice/raw IP");
+        Check(!narrow.Contains("fake_discord_udp") && !narrow.Contains("list-telegram-ipset"), "Unified direct template captured voice/raw IP");
         Check(!narrow.Split(" --new").Any(r => r.Contains("quic") && (r.Contains("youtube") || r.Contains("ggpht") || r.Contains("googlevideo"))), "HTTP2 kept YouTube QUIC rules");
         var voice = WinwsProfileComposer.Compose(new() { Discord = true }, "medium", new(), null, null, advisorStrategy: adaptive with { DiscordVoice = "minimal" });
         Check(voice.Contains("--filter-udp=19294-19344,50000-50100") && !voice.Contains("1024-65535"), "Unified minimal voice not narrow");
         var gentle = WinwsProfileComposer.Compose(new() { YouTube = true, TelegramWeb = true }, "light", new(), null, null,
             advisorStrategy: adaptive with { Level = "light" });
         foreach (var rule in gentle.Split(" --new").Where(r => r.Contains("--filter-tcp=") && !r.Contains("list-doh")))
-            Check(!System.Text.RegularExpressions.Regex.Matches(rule, @"--dpi-desync-repeats=(\d+)")
+            Check(!System.Text.RegularExpressions.Regex.Matches(rule, @"repeats=(\d+)")
                 .Any(m => int.Parse(m.Groups[1].Value) > 2), "Narrow template exceeds selected level");
         var profiles = new BypassProfileSettings { YouTube = true, Discord = true, TelegramWeb = true, GameFilter = true };
         var games = new GameFilterSettings { SelectedGames = ["roblox", "phasmophobia", "deadbydaylight"] };
@@ -49,10 +49,10 @@ internal static class LocalAdvisorTests
                 advisorStrategy: new() { Level = "medium", Tuning = 3, Telegram = "split", Discord = "minimal", TcpRepeats = 2, QuicRepeats = 2, Overlap = 256 });
             Check(original.Split(" --filter-")[0] == altered.Split(" --filter-")[0], "AI changed capture ports");
             var originalRules = original.Split(" --new", StringSplitOptions.TrimEntries);
-            var protectedRules = originalRules.Where(r => r.Contains("list-doh") || r.Contains("ACTIVE_") || r.Contains("list-roblox") || r.Contains("rbxcdn") || r.Contains("deadbydaylight") || r.Contains("list-phasmophobia") || r.Contains("list-telegram-ipset") || r.Contains("--hostlist-domains=discord.media"));
+            var protectedRules = originalRules.Where(r => r.Contains("list-doh") || r.Contains("fake_discord_udp") || r.Contains("fake_game_udp") || r.Contains("list-roblox") || r.Contains("rbxcdn") || r.Contains("deadbydaylight") || r.Contains("list-phasmophobia") || r.Contains("list-telegram-ipset") || r.Contains("--hostlist-domains=discord.media"));
             foreach (var rule in protectedRules) Check(altered.Contains(rule, StringComparison.Ordinal), "AI changed DNS, gameplay or voice rules");
-            Check(altered.Contains("--dpi-desync-repeats=2"), "Bounded parameter not composed");
-            Check(!altered.Contains("--wf-udp=1-65535"), "AI broadened capture");
+            Check(altered.Contains("repeats=2"), "Bounded parameter not composed");
+            Check(!altered.Contains("--wf-udp=1-65535")&&!altered.Contains("--wf-udp-out=1-65535"), "AI broadened capture");
         }
         return Task.CompletedTask;
     }

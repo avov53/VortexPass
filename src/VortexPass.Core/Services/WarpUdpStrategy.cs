@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using VortexPass.Core.Models;
 
 namespace VortexPass.Core.Services;
 
@@ -48,7 +49,58 @@ public static class WarpUdpCatalog
 
     public static bool IsCatalogMode(string mode) => mode.StartsWith("warp-udp-v1/", StringComparison.Ordinal);
 
-    public static string Compose(string mode)
+    public static string Compose(string mode) => Compose(mode, EngineKind.WinwsV2);
+
+    public static string Compose(string mode, EngineKind engine) =>
+        engine == EngineKind.WinwsV1 ? ComposeV1(mode) : ComposeV2(mode);
+
+    public static string ComposeV2(string mode)
+    {
+        var (protocol, _, strategy, ingress, ports, raw) = ParseModeAndRawFilter(mode);
+        var masque = protocol == "masque";
+        var l7 = masque ? "quic" : "wireguard";
+        var payload = masque ? "quic_initial" : "wireguard_initiation";
+        var blob = masque ? "fake_quic_google" : "fake_wireguard";
+        var anySuffix = strategy.AnyProtocol ? ",unknown" : string.Empty;
+        var ttl = strategy.Ttl switch
+        {
+            "ttl3" => ":ip_ttl=3",
+            "ttl5" => ":ip_ttl=5",
+            "auto" => ":ip_autottl=-1,3-12",
+            _ => string.Empty
+        };
+
+        var luaInits = string.Join(' ',
+            Winws2ProfileComposer.FormatLuaInitArg(Path.Combine("lua", "zapret-lib.lua")),
+            Winws2ProfileComposer.FormatLuaInitArg(Path.Combine("lua", "zapret-antidpi.lua")),
+            Winws2ProfileComposer.FormatLuaInitArg(Path.Combine("lua", "blobs.lua")));
+
+        var command = FormattableString.Invariant(
+            $"--wf-raw=\"{raw}\" {luaInits} --filter-udp={string.Join(",", ports)} --ipset-ip={string.Join(",", ingress)} --filter-l7={l7}{anySuffix} --payload={payload}{anySuffix} --out-range=-{strategy.Cutoff} --lua-desync=fake:blob={blob}:repeats={strategy.Repeats}{ttl}");
+        Winws2CommandValidator.ValidateOrThrow(command, binDirectory: null, checkFilesExist: false);
+        return command;
+    }
+
+    public static string ComposeV1(string mode)
+    {
+        var (protocol, _, strategy, ingress, ports, raw) = ParseModeAndRawFilter(mode);
+        var masque = protocol == "masque";
+        var l7 = masque ? "quic" : "wireguard";
+        // With no explicit fake-wireguard override, the pinned engine supplies
+        // its built-in WireGuard initiation payload. QUIC has a pinned asset.
+        var fake = masque ? " --dpi-desync-fake-quic=files\\quic_initial_www_google_com.bin" : "";
+        var extra = strategy.AnyProtocol ? " --dpi-desync-any-protocol=1" : "";
+        var ttl = strategy.Ttl switch
+        {
+            "ttl3" => " --dpi-desync-ttl=3",
+            "ttl5" => " --dpi-desync-ttl=5",
+            "auto" => " --dpi-desync-autottl=-1:3-12",
+            _ => ""
+        };
+        return FormattableString.Invariant($"--wf-raw=\"{raw}\" --filter-udp={string.Join(",", ports)} --ipset-ip={string.Join(",", ingress)} --filter-l7={l7}{(strategy.AnyProtocol ? ",unknown" : "")} --dpi-desync=fake{fake}{extra}{ttl} --dpi-desync-repeats={strategy.Repeats} --dpi-desync-cutoff={strategy.Cutoff} --new");
+    }
+
+    private static (string Protocol, WarpEndpoint? Endpoint, WarpUdpStrategy Strategy, string[] Ingress, int[] Ports, string RawFilter) ParseModeAndRawFilter(string mode)
     {
         var parts = mode.Split('/');
         if (parts.Length != 4 || parts[0] != "warp-udp-v1")
@@ -71,19 +123,7 @@ public static class WarpUdpCatalog
             return $"({direction} and ({address}) and ({port}))";
         }
         var raw = $"udp and !loopback and !impostor and udp.SrcPort != 53 and udp.DstPort != 53 and ({Direction("outbound", "Dst")} or {Direction("inbound", "Src")})";
-        var l7 = masque ? "quic" : "wireguard";
-        // With no explicit fake-wireguard override, the pinned engine supplies
-        // its built-in WireGuard initiation payload. QUIC has a pinned asset.
-        var fake = masque ? " --dpi-desync-fake-quic=files\\quic_initial_www_google_com.bin" : "";
-        var extra = strategy.AnyProtocol ? " --dpi-desync-any-protocol=1" : "";
-        var ttl = strategy.Ttl switch
-        {
-            "ttl3" => " --dpi-desync-ttl=3",
-            "ttl5" => " --dpi-desync-ttl=5",
-            "auto" => " --dpi-desync-autottl=-1:3-12",
-            _ => ""
-        };
-        return FormattableString.Invariant($"--wf-raw=\"{raw}\" --filter-udp={string.Join(",", ports)} --ipset-ip={string.Join(",", ingress)} --filter-l7={l7}{(strategy.AnyProtocol ? ",unknown" : "")} --dpi-desync=fake{fake}{extra}{ttl} --dpi-desync-repeats={strategy.Repeats} --dpi-desync-cutoff={strategy.Cutoff} --new");
+        return (parts[1], endpoint, strategy, ingress, ports, raw);
     }
 
     private static string AddressFilter(string value, string side)

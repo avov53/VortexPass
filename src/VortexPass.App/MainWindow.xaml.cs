@@ -118,6 +118,13 @@ public partial class MainWindow : Window
         _domainLists = new UserDomainListService(appData);
         _components.StatusChanged += ComponentStatusChanged;
         _components.DiagnosticReceived += ComponentDiagnosticReceived;
+        App.EmergencyCleanup = () =>
+        {
+            try { _advisorCts?.Cancel(); } catch { }
+            try { _profileApplyCts?.Cancel(); } catch { }
+            try { _warpBootstrap.Dispose(); } catch { }
+            try { _components.Dispose(); } catch { }
+        };
 
         _trayIcon = new Forms.NotifyIcon
         {
@@ -2740,7 +2747,13 @@ public partial class MainWindow : Window
                 _baselinePackets = counters.Packets;
                 _protectionStarted = DateTimeOffset.UtcNow;
                 var runtimeLists = await _domainLists.WriteAsync(_settings.CustomBypassDomains, _settings.ExcludedDomains, operationToken);
+                var activeEngineKind = _activeConnection is not null
+                    ? ProfileEngineMigration.PrepareRuntimeForProfile(_activeConnection, AppContext.BaseDirectory)
+                    : DpiEngineRegistry.ResolveForProfile(_settings.LocalAdvisor.AppliedEngineVersion, AppContext.BaseDirectory).Kind;
+                _components.SetDpiEngine(activeEngineKind);
+                var activeEngine = DpiEngineRegistry.Get(activeEngineKind);
                 var arguments = WinwsProfileComposer.Compose(
+                    activeEngineKind,
                     ProfilesForDpi(),
                     _settings.BypassLevel,
                     _settings.GameFilter,
@@ -2756,7 +2769,7 @@ public partial class MainWindow : Window
                     youtubeMobileStrategy: CurrentNetworkCompatibility()?.ServiceRoutes?.GetValueOrDefault("youtube")?.Strategy ?? "primary",
                     discordMobileStrategy: CurrentNetworkCompatibility()?.ServiceRoutes?.GetValueOrDefault("discord")?.Strategy ?? "primary",
                     advisorStrategy: CurrentAdvisorStrategy(),siteRules:_settings.CurrentSiteRules);
-                await LogToUiAsync("info", $"Применение уровня {LevelDisplayName(_settings.BypassLevel)} · {TuningDisplayName(_settings.BypassTuning)}. Сервисы: {string.Join(", ", ActiveProfileNames())}.");
+                await LogToUiAsync("info", $"Движок DPI: {activeEngine.DisplayVersion}. Применение уровня {LevelDisplayName(_settings.BypassLevel)} · {TuningDisplayName(_settings.BypassTuning)}. Сервисы: {string.Join(", ", ActiveProfileNames())}.");
                 if (IsMobileCompatibilityMode())
                     await LogToUiAsync("info", $"Мобильная совместимость активна: широкие игровые TCP/UDP-правила отключены; Discord voice — {DiscordVoiceModeDisplay(CurrentDiscordVoiceMode())}; YouTube — {WinwsProfileComposer.NormalizeYoutubeTransport(CurrentNetworkCompatibility()?.YouTubeTransport).ToUpperInvariant()}.");
                 await LogToUiAsync("info", $"Пользовательские списки: обход — {runtimeLists.BypassCount}, исключения — {runtimeLists.ExclusionCount}.");
@@ -2764,7 +2777,7 @@ public partial class MainWindow : Window
                 await _components.StopAllAsync(cleanupDriver: !_warpBootstrap.IsActive);
                 await _telegramProxy.StopAsync();
                 _components.SetArguments("dpi", arguments);
-                await PostUiAsync(new { type = "log", level = "info", message = "Запуск компонентов обхода…" });
+                await PostUiAsync(new { type = "log", level = "info", message = $"Запуск {activeEngine.DisplayVersion}…" });
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(operationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -2775,7 +2788,7 @@ public partial class MainWindow : Window
                 catch (OperationCanceledException) when (!_lifetime.IsCancellationRequested)
                 {
                     _serviceStatuses["dpi"] = new ServiceStatus("dpi", "YouTube, Discord и Telegram", ServiceState.Error, "Запуск превысил 15 секунд.");
-                    await PostUiAsync(new { type = "log", level = "error", message = "Не удалось запустить winws: превышено время ожидания 15 секунд." });
+                    await PostUiAsync(new { type = "log", level = "error", message = $"Не удалось запустить {activeEngine.DisplayVersion}: превышено время ожидания 15 секунд." });
                 }
                 catch (Exception ex)
                 {
@@ -4256,6 +4269,8 @@ public partial class MainWindow : Window
     {
         if (_shutdownStarted) return;
         _shutdownStarted = true;
+        try { _advisorCts?.Cancel(); } catch { }
+        try { _profileApplyCts?.Cancel(); } catch { }
         _warpPreparationCts?.Cancel();
         if(_warpPreparationFinished?.Task is {IsCompleted:false} preparation)
         {try{await preparation.WaitAsync(TimeSpan.FromSeconds(10));}catch(TimeoutException){await AppendApplicationLogLineAsync("[WARN] WARP preparation cancellation still pending during shutdown");}}
@@ -4276,7 +4291,7 @@ public partial class MainWindow : Window
                     ? "[INFO] WARP аварийно отключён перед выходом; обычный маршрут восстановлен."
                     : $"[ERROR] WARP recovery on shutdown: {recovery.Detail}");
             }
-            // Stop both independent winws processes, then remove the owned
+            // Stop both independent DPI processes, then remove the owned
             // WinDivert driver. This is application shutdown, not a WARP toggle.
             await _warpBootstrap.StopAsync();
             await _dnsGuard.StopAsync(CancellationToken.None);
@@ -4287,6 +4302,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            App.EmergencyCleanup = null;
             _components.Dispose();
             _telegramProxy.Dispose();
             _warpPac.Dispose();

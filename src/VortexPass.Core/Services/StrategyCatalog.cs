@@ -22,18 +22,27 @@ public static class StrategyCatalog
             result.Add(new($"catalog-v1-{family}-{split.Replace(',','_')}-{template.Id}-r{repeat}-q{q}-h{template.Sha256[..8]}",family,split,repeat,q,template));
         return result.ToArray();
     }
-    public static bool IsCatalog(string? id)=>id?.StartsWith("catalog-",StringComparison.Ordinal)==true;
+    public static bool IsCatalog(string? id)=>id?.StartsWith("catalog-",StringComparison.Ordinal)==true || Winws2StrategyCatalog.IsCatalogId(id);
     public static bool UsesCatalog(AdvisorStrategySpec spec)=>new[]{spec.YouTube,spec.Discord,spec.Roblox,spec.Telegram}.Any(IsCatalog)||spec.SiteStrategies is not null;
     public static AdvisorStrategySpec Project(AdvisorStrategySpec control,AdvisorStrategySpec suggestion)=>!UsesCatalog(suggestion)?suggestion:control with{
+        EngineVersion=suggestion.EngineVersion,
         YouTube=IsCatalog(suggestion.YouTube)?suggestion.YouTube:control.YouTube,YouTubeParameters=IsCatalog(suggestion.YouTube)?null:control.YouTubeParameters,
         Discord=IsCatalog(suggestion.Discord)?suggestion.Discord:control.Discord,Roblox=IsCatalog(suggestion.Roblox)?suggestion.Roblox:control.Roblox,
         SiteStrategies=suggestion.SiteStrategies??control.SiteStrategies};
-    public static string Label(string id)=>Entries.FirstOrDefault(e=>e.Id==id) is {} e?"Каталог · "+(e.Family switch{"segment"=>"разделение TLS","disorder"=>"порядок сегментов","fake-split"=>"TLS + разделение",_=>"TLS + порядок сегментов"}):id;
+    public static string Label(string id)=>Winws2StrategyCatalog.Find(id) is {} w2 ? w2.LabelText : Entries.FirstOrDefault(e=>e.Id==id) is {} e?"Каталог · "+(e.Family switch{"segment"=>"разделение TLS","disorder"=>"порядок сегментов","fake-split"=>"TLS + разделение",_=>"TLS + порядок сегментов"}):id;
+    public static StrategyCatalogEntry? FindV1(string id)=>Entries.FirstOrDefault(e=>e.Id==id);
+    public static void ValidateCatalogId(string id,string level)
+    {
+        if(Winws2StrategyCatalog.IsCatalogId(id)){Winws2StrategyCatalog.Require(id,level);return;}
+        _ = Require(id,level);
+    }
     public static StrategyCatalogEntry Require(string id,string level)=>Entries.FirstOrDefault(e=>e.Id==id&&e.Repeats<=AdvisorStrategyPolicy.MaxTcpRepeats(level)&&
         (level!="light"||e.Family=="segment"))??throw new ArgumentException("Недопустимый вариант каталога");
     public static IEnumerable<StrategyCatalogEntry> Allowed(string level)=>Entries.Where(e=>e.Repeats<=AdvisorStrategyPolicy.MaxTcpRepeats(level)&&(level!="light"||e.Family=="segment"));
     public static string Compose(string rule,string id,string level)
     {
+        if (Winws2StrategyCatalog.IsCatalogId(id))
+            return Winws2StrategyCatalog.ComposeCatalogRule(rule, id, level);
         var e=Require(id,level);var tcp=rule.Contains("--filter-tcp=");
         var filter=Regex.Replace(rule,@"(?:--dpi-desync[^\s]*|--ip-id=[^\s]*)\s*","").Replace(" --new","").Trim();
         var technique=e.Family switch{"segment"=>"multisplit","disorder"=>"multidisorder","fake-split"=>"fake,multisplit",_=>"fake,multidisorder"};
@@ -52,6 +61,9 @@ public static class StrategyCatalog
     }
     public static IEnumerable<AdvisorStrategySpec> Candidates(AdvisorStrategySpec control,AdvisorRequest request,IReadOnlyList<AdvisorServiceEvidence> evidence)
     {
+        if (request.EngineVersion != (int)EngineKind.WinwsV1)
+            return Winws2StrategyCatalog.Candidates(control, request, evidence);
+
         var queues=request.Services.Where(s=>s is "youtube" or "discord" or "roblox"||s.StartsWith("site-rule:")).Select(service=>
         {
             var measured=evidence.FirstOrDefault(e=>e.Service==service);
@@ -68,6 +80,11 @@ public static class StrategyCatalog
                 _=>control with{SiteStrategies=new SiteStrategyMap(control.SiteStrategies??[]){[service[10..]]=e.Id}}})) queue.Enqueue(spec);
             return queue;
         }).ToArray();
+        return IterateQueues(queues);
+    }
+
+    private static IEnumerable<AdvisorStrategySpec> IterateQueues(Queue<AdvisorStrategySpec>[] queues)
+    {
         while(queues.Any(q=>q.Count>0))foreach(var queue in queues)if(queue.TryDequeue(out var candidate))yield return candidate;
     }
 }

@@ -5,7 +5,7 @@ namespace VortexPass.Core.Services;
 
 public static class RouteProbePolicy
 {
-    public const int Version = 15;
+    public const int Version = 16;
     public static readonly string[] RequiredDnsHosts = ["www.youtube.com", "i.ytimg.com", "yt3.ggpht.com", "discord.com",
         "updates.discord.com", "stable.dl2.discordapp.net", "gateway.discord.gg", "web.telegram.org",
         "kws1.web.telegram.org", "kws2.web.telegram.org", "kws3.web.telegram.org", "kws4.web.telegram.org", "kws5.web.telegram.org",

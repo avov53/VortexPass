@@ -24,7 +24,7 @@ internal static class ProfileTransferTests
         if(hosts.Contains("api.devices.cloudflare.com")||hosts.Contains("www.youtube.com"))throw new Exception("Unselected DNS blocks profile tests");
         var command=WinwsProfileComposer.Compose(new(){Discord=true},"aggressive",new(),null,null,3);
         var dns=command.Split(" --new").Where(rule=>rule.Contains("list-doh"));
-        if(dns.Any(rule=>rule.Contains("repeats=18")||!rule.Contains("cutoff=n3")))throw new Exception("Global tuning leaks into resolver route");
+        if(dns.Any(rule=>rule.Contains("repeats=18")||!rule.Contains("--out-range=-n3")))throw new Exception("Global tuning leaks into resolver route");
         return Task.CompletedTask;
     }
 }

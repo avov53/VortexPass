@@ -3,19 +3,27 @@
     "repository": "https://github.com/Flowseal/zapret-discord-youtube",
     "commit": "865da4f4c3659523bf79bc6edf0446e7d7969614",
     "version": "1.10.3",
+    "zapret2Version": "1.0.4",
+    "zapret2Commit": "2c21faa80e1acb71ddceb8b49176f266b7d33f05",
     "license": "MIT"
   },
   "components": [
     {
       "id": "dpi",
       "displayName": "YouTube, Discord, Telegram и игры",
-      "executable": "bin\\winws.exe",
+      "executable": "bin\\winws2.exe",
       "arguments": "",
       "requiredFiles": [
-        { "path": "bin\\winws.exe", "sha256": "affb4f69d2ea302a7abccd5325d81826e140ddae014f1e070bc4a6c0dd555188" },
-        { "path": "bin\\WinDivert.dll", "sha256": "c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2" },
+        { "path": "bin\\winws2.exe", "sha256": "31702b09b424893be881116f3fe9257721d9795e8c570aa27c66a900fe384bfb" },
+        { "path": "bin\\WinDivert.dll", "sha256": "16abd6a029e65557c6a309bea7b13bf81fff4e193567582e1cddbf6719f323e0" },
         { "path": "bin\\WinDivert64.sys", "sha256": "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2" },
         { "path": "bin\\cygwin1.dll", "sha256": "103104a52e5293ce418944725df19e2bf81ad9269b9a120d71d39028e821499b" },
+        { "path": "bin\\lua\\zapret-lib.lua", "sha256": "b272d207cca145a3b6174793b7d335489519f6d4299418ff2b870765cea24d5a" },
+        { "path": "bin\\lua\\zapret-antidpi.lua", "sha256": "31c9dd75b0bd55e98e5306293f2be81e9d2ecadcbbf9157394ff37dcff7dc85a" },
+        { "path": "bin\\lua\\zapret-auto.lua", "sha256": "aacfde0c95c3058f8e95f5d7d244398bdc03ebf846a8f17322129fb543366a3d" },
+        { "path": "bin\\lua\\zapret-obfs.lua", "sha256": "e9581bfbca846630ada78193641d834e25abc11337ba85467d642c2d8c6fa47f" },
+        { "path": "bin\\lua\\zapret-pcap.lua", "sha256": "6866c37c92fbc62075accf94228da48af618c7f416edc682eba99b2196e05f45" },
+        { "path": "bin\\lua\\blobs.lua", "sha256": "b94c1a17b72217df9debab5076f0c8004db56049192c53d31165ecf7767e57f6" },
         { "path": "bin\\files\\list-youtube.txt", "sha256": "b42b760eca1de4e10d3dd41b7c0f616efc1ea19c7abeec282eda8dffee2bd1d6" },
         { "path": "bin\\files\\list-youtube-ipset.txt", "sha256": "390ecb9db5b7de9c25cfdba1212be8f0a9597ba8370afe859d78fd7a55b93af5" },
         { "path": "bin\\files\\list-discord.txt", "sha256": "3ce0e70906453bdfe52d7be4c822398ac8130c55e43e86126e5da5e1d2385bce" },
@@ -34,7 +42,8 @@
         { "path": "bin\\files\\stun.bin", "sha256": "9cd5469309780ca56c0bd97266524a48c7ee529d02c3179cfecb20b260a59641" },
         { "path": "bin\\files\\tls_clienthello_4pda_to.bin", "sha256": "eefeaf09dde8d69b1f176212541f63c68b314a33a335eced99a8a29f17254da8" },
         { "path": "bin\\files\\tls_clienthello_max_ru.bin", "sha256": "4ee0870abe0a0128600b0095189987ba1d210dae8bf963bc725aff49cf922624" },
-        { "path": "bin\\files\\tls_clienthello_www_google_com.bin", "sha256": "936c2bee4cfb80aa3c426b2dcbcc834b3fbcd1adb17172959dc569c73a14275c" }
+        { "path": "bin\\files\\tls_clienthello_www_google_com.bin", "sha256": "936c2bee4cfb80aa3c426b2dcbcc834b3fbcd1adb17172959dc569c73a14275c" },
+        { "path": "bin\\files\\wireguard_initiation.bin", "sha256": "0af3b37b9912fbee78663711e93e090a33665759b684199ac4d0c9d9dbc468df" }
       ]
     }
   ]

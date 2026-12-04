@@ -380,7 +380,7 @@ public sealed class WarpService : IDisposable
     }
 
     internal static HashSet<string> ParseListedValues(string output) => output
-        .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Select(line => line.Trim().TrimStart('-', ' ', '\t'))
         .Where(line => WarpRoutingPlanner.NormalizeDomain(line) is not null || WarpRoutingPlanner.IsIpOrCidr(line))
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -396,7 +396,7 @@ public sealed class WarpService : IDisposable
 
     private static string ParseMode(string output)
     {
-        var modeLine = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var modeLine = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .FirstOrDefault(line => line.Contains("Mode:", StringComparison.OrdinalIgnoreCase));
         if (modeLine?.Contains("proxy", StringComparison.OrdinalIgnoreCase) == true) return "proxy";
         if (modeLine?.Contains("warp+doh", StringComparison.OrdinalIgnoreCase) == true ||
@@ -1409,7 +1409,7 @@ public sealed class WarpService : IDisposable
         var settings = await RunCliAsync(cliPath, ["settings", "list"], TimeSpan.FromSeconds(8), cancellationToken);
         if (settings.ExitCode == 0)
         {
-            var line = settings.Output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            var line = settings.Output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .FirstOrDefault(value => value.Contains("tunnel protocol", StringComparison.OrdinalIgnoreCase));
             if (!string.IsNullOrWhiteSpace(line)) protocol = Sanitize(line[(line.LastIndexOf(':') + 1)..]);
         }
@@ -1583,7 +1583,7 @@ public sealed class WarpService : IDisposable
 
     private static string Short(string? value)
     {
-        var text = string.Join(' ', (value ?? string.Empty).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        var text = string.Join(' ', (value ?? string.Empty).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         return text.Length <= 280 ? text : text[..280];
     }
 

@@ -169,6 +169,17 @@ internal static class Program
                 using var stream = File.Open(destination, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             });
         }
+        var targetLua = Path.Combine(target, "bin", "lua");
+        if (Directory.Exists(targetLua))
+        {
+            foreach (var existingLua in Directory.GetFiles(targetLua, "*", SearchOption.AllDirectories))
+            {
+                Retry($"проверка доступа к {existingLua}", () =>
+                {
+                    using var stream = File.Open(existingLua, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                });
+            }
+        }
         Log("Preflight write access check completed.");
     }
 

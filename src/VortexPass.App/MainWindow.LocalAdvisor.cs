@@ -174,7 +174,7 @@ public partial class MainWindow
         {
             request = new(WinwsProfileComposer.NormalizeLevel(_settings.BypassLevel),
                 AdvisorStrategyPolicy.NormalizeProvider(_settings.LocalAdvisor.Provider), CurrentNetworkKey(),
-                _settings.CompatibilityMode, LocalAdvisorServiceIds(), _settings.BypassTuning, _settings.GameFilter.RobloxAssetsMode, _settings.TelegramWebRoute, _advisorSearchMode,PreserveNonYoutube:_advisorPreserveNonYoutube);
+                _settings.CompatibilityMode, LocalAdvisorServiceIds(), _settings.BypassTuning, _settings.GameFilter.RobloxAssetsMode, _settings.TelegramWebRoute, _advisorSearchMode,PreserveNonYoutube:_advisorPreserveNonYoutube, EngineVersion:(int)DpiEngineRegistry.DefaultKind);
             if (request.Services.Count == 0) throw new ArgumentException("Сначала выберите сервисы на дашборде.");
 
         }
@@ -240,7 +240,7 @@ public partial class MainWindow
                     services = r.Services.Select(s => new { service = s.Service, state = s.State, confirmed = s.Confirmed,
                         detail = s.Detail, latencyMs = s.LatencyMs, jitterMs = s.JitterMs, samples = s.Samples,
                         groups = s.Groups?.Select(g => new { id = g.Id, state = g.State, detail = g.Detail }), systemDnsReady = s.SystemDnsReady }), strategy = r.Strategy,
-                    probeVersion = r.ProbeVersion, engineVersion = WinwsProfileComposer.FlowsealVersion,
+                    probeVersion = r.ProbeVersion, engineVersion = Winws2StrategyCatalog.EngineVersion,
                     blocks = new { youtube = r.Strategy.YouTube, discord = r.Strategy.Discord, telegram = r.Strategy.Telegram }
                 })
             };
@@ -288,8 +288,10 @@ public partial class MainWindow
             throw new InvalidOperationException("Сеть, уровень или выбранные сервисы изменились. Повторите подбор.");
         AdvisorStrategyPolicy.Validate(chosen.Strategy, run.Level);
         if(chosen.Services.Any(s=>s.Service=="youtube")&&chosen.YoutubeProbeVersion!=YoutubeOnlyPolicy.ProbeVersion)throw new InvalidOperationException("Проверка YouTube устарела; перепроверьте его маршрут");
+        var chosenEngine = DpiEngineRegistry.NormalizeVersion(chosen.EngineVersion);
+        _components.SetDpiEngine(chosenEngine);
         // Recompose from trusted values before changing or persisting state.
-        WinwsProfileComposer.Compose(_settings.Profiles, run.Level, _settings.GameFilter,
+        WinwsProfileComposer.Compose(chosenEngine, _settings.Profiles, run.Level, _settings.GameFilter,
             null, null, mobileCompatibilityMode: run.Mode == "mobile", advisorStrategy: chosen.Strategy);
         var savedSettings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(_settings))!;
         var wasRunning = _components.GetStatuses().Any(s => s.Id == "dpi" && s.State == ServiceState.Running);
@@ -310,6 +312,7 @@ public partial class MainWindow
             _settings.LocalAdvisor.AppliedNetworkKey = run.NetworkKey;
             _settings.LocalAdvisor.AppliedMode = run.Mode;
             _settings.LocalAdvisor.AppliedProbeVersion = RouteProbePolicy.Version;
+            _settings.LocalAdvisor.AppliedEngineVersion = (int)chosenEngine;
             await ApplyProfilesAsync();
             if (!_components.GetStatuses().Any(s => s.Id == "dpi" && s.State == ServiceState.Running))
                 throw new InvalidOperationException("Не удалось применить рекомендацию.");
@@ -326,6 +329,7 @@ public partial class MainWindow
             if (selectedConnection is not null)
             {
                 selectedConnection.Strategy = chosen.Strategy; selectedConnection.ProbeVersion = chosen.ProbeVersion;
+                selectedConnection.EngineVersion = (int)chosenEngine;
                 selectedConnection.StrategyNetworkKey = run.NetworkKey;
                 selectedConnection.WarpProofKey=chosen.WarpProofKey;
                 selectedConnection.NetworkRoutes ??= [];
@@ -358,6 +362,7 @@ public partial class MainWindow
     }
 
     private string ComposeAdvisorCommand(AdvisorStrategySpec strategy) => WinwsProfileComposer.Compose(
+        DpiEngineRegistry.NormalizeVersion(strategy.EngineVersion),
         ProfilesForDpi(), _settings.BypassLevel, _settings.GameFilter,
         _advisorRuntimeBypassPath, _advisorRuntimeExclusionPath, _settings.BypassTuning,
         mobileCompatibilityMode: IsMobileCompatibilityMode(),

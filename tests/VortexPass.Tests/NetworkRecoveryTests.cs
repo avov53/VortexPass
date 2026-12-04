@@ -35,7 +35,7 @@ internal static class NetworkRecoveryTests
             {
                 var robloxTcp=oldRules[i].Contains("--filter-tcp=")&&(oldRules[i].Contains("list-roblox")||oldRules[i].Contains("rbxcdn")||oldRules[i].Contains("thumbnails.roblox.com"));
                 if(!robloxTcp)Check(oldRules[i]==newRules[i],"Roblox changed other services or gameplay UDP");
-                else Check(newRules[i].Contains("--dpi-desync-cutoff=n3"),"Roblox did not bound handshake processing");
+                else Check(newRules[i].Contains("--out-range=-n3"),"Roblox did not bound handshake processing");
                 if(robloxTcp)Check(!newRules[i].Contains("seqovl"),"Roblox candidate still injects overlapping TLS bytes");
             }
         }

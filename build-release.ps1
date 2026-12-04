@@ -25,6 +25,10 @@ Copy-Item -Path (Join-Path $root 'components/zapret/*') -Destination (Join-Path 
 Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $publish
 Get-ChildItem -LiteralPath $publish -File -Recurse -Filter '*.pdb' | ForEach-Object {Remove-Item -LiteralPath $_.FullName -Force}
 & (Join-Path $root 'scripts/Test-ComponentManifest.ps1') -ManifestPath (Join-Path $publish 'assets/external-components.json') -ComponentsRoot (Join-Path $publish 'bin')
+if($LASTEXITCODE){throw 'Component manifest verification failed'}
+foreach($winws2Asset in @('bin/winws2.exe','bin/WinDivert.dll','bin/WinDivert64.sys','bin/cygwin1.dll','bin/lua/zapret-lib.lua','bin/lua/zapret-antidpi.lua','bin/lua/zapret-auto.lua','bin/lua/zapret-obfs.lua','bin/lua/zapret-pcap.lua','bin/lua/blobs.lua','bin/files/wireguard_initiation.bin')){
+ if(!(Test-Path -LiteralPath (Join-Path $publish $winws2Asset))){throw "Missing winws2 release asset: $winws2Asset"}
+}
 & (Join-Path $root 'scripts/Test-LocalAiBundle.ps1') -BundleRoot (Join-Path $publish 'local-ai')
 foreach($relative in @('VortexPass.dll','updater/VortexPass.Updater.dll','dns-guard/VortexPass.DnsGuard.dll')){
  if((Get-Item -LiteralPath (Join-Path $publish $relative)).VersionInfo.ProductVersion.Split('+')[0] -ne $Version){throw "Wrong embedded version: $relative"}

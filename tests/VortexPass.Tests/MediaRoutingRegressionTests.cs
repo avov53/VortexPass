@@ -36,7 +36,7 @@ internal static class MediaRoutingRegressionTests
         foreach(var host in new[]{"ggpht.com","rbxcdn.com","thumbnails.roblox.com"})
         {
             var rule=rules.First(r=>r.Contains("--filter-tcp=443 --hostlist-domains="+host));
-            Check(rule.Contains("--dpi-desync=multisplit")&&!rule.Contains("seqovl")&&!rule.Contains("--dpi-desync-fake-tls")&&rule.Contains("cutoff=n3"),"CDN default injects overlapping/fake TLS: "+host);
+            Check(rule.Contains("--lua-desync=multisplit")&&!rule.Contains("seqovl")&&!rule.Contains("blob=fake_tls")&&rule.Contains("--out-range=-n3"),"CDN default injects overlapping/fake TLS: "+host);
         }
         var discord=WinwsProfileComposer.Compose(new(){Discord=true},"medium",new(),null,null);
         Check(string.Join("|",rules.Where(r=>r.Contains("discord")))==string.Join("|",discord.Split(" --new").Where(r=>r.Contains("discord"))),"Discord rules changed with media services");

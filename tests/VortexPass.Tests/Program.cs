@@ -254,7 +254,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Mobile service strategies are independent", Sync(TestMobileServiceStrategies)),
     ("Mobile WARP fallback preserves direct services", Sync(TestMobileWarpFallbackScope)),
     ("Mobile route health requires real content", Sync(TestMobileRouteHealthPolicy)),
-    ("Mobile route cache avoids transient restarts", Sync(TestMobileRouteCachePolicy))
+    ("Mobile route cache avoids transient restarts", Sync(TestMobileRouteCachePolicy)),
+    ("winws2 engine composer, Qwen validation, v1 profile migration and dry-run check", Winws2MigrationAndEngineTests.Run)
 };
 
 var failures = new List<string>();
@@ -270,7 +271,7 @@ static void TestYoutubeQuic()
 {
     var command = WinwsProfileComposer.Compose(new BypassProfileSettings { YouTube = true }, "aggressive", new(), null, null, 3);
     Require(command.Contains("list-youtube.txt", StringComparison.Ordinal), "YouTube hostlist missing");
-    Require(command.Contains("--dpi-desync-repeats=4 --dpi-desync-fake-quic", StringComparison.Ordinal), "QUIC repeats are not bounded to 4");
+    Require(command.Contains("--lua-desync=fake:blob=fake_quic_google:repeats=4", StringComparison.Ordinal), "QUIC repeats are not bounded to 4");
     var imageDomains = "--hostlist-domains=ggpht.com,ytimg.com,googleusercontent.com,gstatic.com,cloudflare-ech.com";
     var videoDomains = "--hostlist-domains=googlevideo.com,video.google.com,redirector.googlevideo.com";
     Require(command.Contains(imageDomains, StringComparison.Ordinal), "Latency-sensitive YouTube images have no narrow rule");
@@ -278,15 +279,15 @@ static void TestYoutubeQuic()
     Require(command.IndexOf(imageDomains, StringComparison.Ordinal) < command.IndexOf("--hostlist=files\\list-youtube.txt", StringComparison.Ordinal) &&
             command.IndexOf(videoDomains, StringComparison.Ordinal) < command.IndexOf("--hostlist=files\\list-youtube.txt", StringComparison.Ordinal),
         "Broad YouTube strategy wins before media routes");
-    Require(command.Split("--dpi-desync=fake,multidisorder --dpi-desync-fake-tls-mod=sni=www.google.com", StringSplitOptions.None).Length - 1 >= 2 &&
-            command.Contains(imageDomains+" --dpi-desync=multisplit --dpi-desync-split-pos=1,midsld --dpi-desync-cutoff=n3"),
+    Require(command.Split("--lua-desync=fake:blob=fake_tls_google", StringSplitOptions.None).Length - 1 >= 2 &&
+            command.Contains(imageDomains + " --payload=tls_client_hello --out-range=-n3 --lua-desync=multisplit:pos=1,midsld"),
         "YouTube changed video/IP routes or lost the image TLS segmentation");
     Require(command.Contains("--filter-tcp=443 --ipset=files\\list-youtube-ipset.txt", StringComparison.Ordinal) &&
             command.Contains("--filter-udp=443 --ipset=files\\list-youtube-ipset.txt", StringComparison.Ordinal),
         "YouTube has no IP fallback for ECH or dynamic video shards");
-    Require(command.Split("--dpi-desync-repeats=6 --dpi-desync-fake-quic", StringSplitOptions.None).Length - 1 >= 2,
+    Require(command.Split("--lua-desync=fake:blob=fake_quic_google:repeats=6", StringSplitOptions.None).Length - 1 >= 2,
         "YouTube image/video HTTP/3 bypass does not match the bounded Flowseal route");
-    Require(!command.Contains("--dpi-desync-repeats=11 --dpi-desync-fake-quic", StringComparison.Ordinal),
+    Require(!command.Contains("fake_quic_google:repeats=11", StringComparison.Ordinal),
         "YouTube media still uses the retry-heavy QUIC route");
 }
 
@@ -313,10 +314,11 @@ static void TestTelegramSeparation()
     Require(aggressiveWeb.Contains("--filter-tcp=443 --ipset=files\\list-telegram-ipset.txt", StringComparison.Ordinal),
         "Telegram Web update channel lost its raw-IP TCP/443 fallback");
     Require(aggressiveWeb.Split(" --new").Any(rule => rule.Contains("--hostlist=files\\list-telegram.txt", StringComparison.Ordinal) &&
-        rule.Contains("--dpi-desync=fake,multidisorder --dpi-desync-repeats=6 --dpi-desync-fooling=badseq", StringComparison.Ordinal)),
+        rule.Contains("--lua-desync=fake:blob=fake_tls_max:repeats=6:tcp_ack=-66000:tcp_ts_up", StringComparison.Ordinal) &&
+        rule.Contains("--lua-desync=multidisorder:", StringComparison.Ordinal)),
         "Telegram Web did not receive the bounded modern TLS strategy");
-    Require(aggressiveWeb.Contains("--dpi-desync-fake-tls-mod=rnd,dupsid,sni=max.ru", StringComparison.Ordinal) &&
-            aggressiveWeb.Contains("--dpi-desync-cutoff=n3", StringComparison.Ordinal),
+    Require(aggressiveWeb.Contains("tls_mod=rnd,dupsid,sni=max.ru", StringComparison.Ordinal) &&
+            aggressiveWeb.Contains("--out-range=-n3", StringComparison.Ordinal),
         "Telegram Web TLS strategy is not limited to the handshake");
     var combined = WinwsProfileComposer.Compose(new BypassProfileSettings { Telegram = true, TelegramWeb = true }, "aggressive", new(), null, null, 3);
     Require(combined.Contains("--filter-tcp=443,5222 --ipset=files\\list-telegram-ipset.txt", StringComparison.Ordinal),
@@ -344,9 +346,9 @@ static void TestDiscordVoice()
 {
     var broadWeb = WinwsProfileComposer.Compose(new BypassProfileSettings { Web = true }, "aggressive", new(), null, null, 3);
     var discord = WinwsProfileComposer.Compose(new BypassProfileSettings { Discord = true }, "aggressive", new(), null, null, 3);
-    Require(!broadWeb.Contains("ACTIVE_DISCORD_UDP.bin", StringComparison.Ordinal), "Broad Web profile captures Discord voice");
-    Require(discord.Contains("ACTIVE_DISCORD_UDP.bin", StringComparison.Ordinal), "Discord voice rule missing");
-    Require(discord.Contains("--dpi-desync-repeats=4 --dpi-desync-cutoff=d2", StringComparison.Ordinal), "Voice repeats are not bounded");
+    Require(!broadWeb.Contains("fake_discord_udp", StringComparison.Ordinal), "Broad Web profile captures Discord voice");
+    Require(discord.Contains("fake_discord_udp", StringComparison.Ordinal), "Discord voice rule missing");
+    Require(discord.Contains("fake_discord_udp:repeats=4", StringComparison.Ordinal) && discord.Contains("--out-range=-d2 --lua-desync=fake:blob=fake_discord_udp", StringComparison.Ordinal), "Voice repeats are not bounded");
 }
 
 static void TestDiscordCdnRoute()
@@ -358,9 +360,9 @@ static void TestDiscordCdnRoute()
         "Broad Discord strategy wins before the latency-sensitive CDN route");
     var cdnStart = command.IndexOf(cdn, StringComparison.Ordinal);
     var nextRule = command.IndexOf(" --new", cdnStart, StringComparison.Ordinal);
-    Require(command[cdnStart..nextRule].Contains("--dpi-desync-repeats=4", StringComparison.Ordinal),
+    Require(command[cdnStart..nextRule].Contains("repeats=4", StringComparison.Ordinal),
         "Discord CDN TCP route uses aggressive repeats");
-    Require(command.Contains($"--filter-udp=443 {cdn} --filter-l7=quic --dpi-desync=fake --dpi-desync-repeats=2", StringComparison.Ordinal),
+    Require(command.Contains($"--filter-udp=443 {cdn} --filter-l7=quic --payload=quic_initial --out-range=-d2 --lua-desync=fake:blob=fake_quic_google:repeats=2", StringComparison.Ordinal),
         "Discord CDN QUIC route is not bounded");
 }
 
@@ -430,23 +432,24 @@ static void TestMobileCompatibilityProfile()
     Require(mobile.Contains(websocketRule, StringComparison.Ordinal) &&
             mobile.IndexOf(websocketRule, StringComparison.Ordinal) < mobile.IndexOf("--hostlist=files\\list-telegram.txt", StringComparison.Ordinal),
         "Mobile Telegram WebSocket rule does not precede the general Telegram rule");
-    Require(mobile.Contains("--hostlist=files\\list-discord.txt --dpi-desync=fake,multidisorder", StringComparison.Ordinal) &&
-            mobile.Contains("--dpi-desync-fooling=badseq", StringComparison.Ordinal),
+    Require(mobile.Contains("--hostlist=files\\list-discord.txt --payload=tls_client_hello --out-range=-n3 --lua-desync=fake:blob=fake_tls_google:repeats=6:tcp_ack=-66000:tcp_ts_up", StringComparison.Ordinal) &&
+            mobile.Contains("--lua-desync=multidisorder:pos=1,midsld", StringComparison.Ordinal),
         "Mobile Discord does not use its dedicated TCP strategy");
-    Require(!mobile.Contains("ACTIVE_DISCORD_UDP.bin", StringComparison.Ordinal),
+    Require(!mobile.Contains("fake_discord_udp", StringComparison.Ordinal),
         "Composer auto mode unexpectedly guessed a voice route");
-    Require(mobile.Contains("--filter-tcp=443 --hostlist=files\\list-roblox.txt --dpi-desync=fake,fakedsplit --dpi-desync-repeats=4", StringComparison.Ordinal) &&
-            mobile.Contains("--filter-udp=443 --hostlist=files\\list-roblox.txt --filter-l7=quic --dpi-desync=fake --dpi-desync-repeats=2", StringComparison.Ordinal),
+    Require(mobile.Contains("--filter-tcp=443 --hostlist=files\\list-roblox.txt --payload=tls_client_hello --out-range=-n3 --lua-desync=fake:blob=fake_tls_google:repeats=4", StringComparison.Ordinal) &&
+            mobile.Contains("--lua-desync=fakedsplit:", StringComparison.Ordinal) &&
+            mobile.Contains("--filter-udp=443 --hostlist=files\\list-roblox.txt --filter-l7=quic --payload=quic_initial --out-range=-d2 --lua-desync=fake:blob=fake_quic_google:repeats=2", StringComparison.Ordinal),
         "Mobile Roblox retained the slow high-repeat image/CDN route");
 
     var minimalVoice = WinwsProfileComposer.Compose(profiles, "aggressive", games, null, null, 3,
         mobileCompatibilityMode: true, youtubeTransport: "auto", discordVoiceMode: "minimal");
     Require(minimalVoice.Contains("--filter-udp=19294-19344,50000-50100", StringComparison.Ordinal) &&
-            minimalVoice.Contains("--dpi-desync-repeats=2", StringComparison.Ordinal),
+            minimalVoice.Contains("fake_discord_udp:repeats=2", StringComparison.Ordinal),
         "Mobile minimal voice lost its narrow UDP rule");
     var directVoice = WinwsProfileComposer.Compose(profiles, "aggressive", games, null, null, 3,
         mobileCompatibilityMode: true, discordVoiceMode: "direct");
-    Require(!directVoice.Contains("ACTIVE_DISCORD_UDP.bin", StringComparison.Ordinal),
+    Require(!directVoice.Contains("fake_discord_udp", StringComparison.Ordinal),
         "Direct Discord voice unexpectedly applies desync");
 
     var http2 = WinwsProfileComposer.Compose(new BypassProfileSettings { YouTube = true }, "aggressive", new(), null, null, 3,
@@ -481,9 +484,9 @@ static void TestPhasmophobiaVoiceRoute()
     var games = new GameFilterSettings { SelectedGames = ["phasmophobia"], Protocol = "tcp" };
     var home = WinwsProfileComposer.Compose(profiles, "medium", games, null, null, 0);
     const string voicePorts = "5055-5058,27000-27002,12000-65000";
-    Require(home.Contains($"--filter-udp={voicePorts} --dpi-desync=fake --dpi-desync-repeats=2", StringComparison.Ordinal),
+    Require(home.Contains($"--filter-udp={voicePorts} --payload=unknown --out-range=-d2 --lua-desync=fake:blob=fake_game_udp:repeats=2", StringComparison.Ordinal),
         "Phasmophobia voice did not receive its stable UDP route");
-    Require(home.Contains($"--wf-udp=443,{voicePorts}", StringComparison.Ordinal),
+    Require(home.Contains($"--wf-udp-out=443,{voicePorts}", StringComparison.Ordinal),
         "Phasmophobia voice UDP is not captured when the game UI is set to TCP");
 
     var mobile = WinwsProfileComposer.Compose(profiles, "medium", games, null, null, 0, mobileCompatibilityMode: true);
@@ -508,8 +511,9 @@ static void TestDeadByDaylightRoute()
 
     var mobile = WinwsProfileComposer.Compose(profiles, "aggressive", games, null, null, 3,
         mobileCompatibilityMode: true);
-    Require(mobile.Contains("--hostlist=files\\list-deadbydaylight.txt --dpi-desync=fake,fakedsplit --dpi-desync-repeats=4", StringComparison.Ordinal) &&
-            mobile.Contains("--filter-udp=443 --hostlist=files\\list-deadbydaylight.txt --filter-l7=quic --dpi-desync=fake --dpi-desync-repeats=2", StringComparison.Ordinal),
+    Require(mobile.Contains("--hostlist=files\\list-deadbydaylight.txt --payload=tls_client_hello --out-range=-n3 --lua-desync=fake:blob=fake_tls_google:repeats=4", StringComparison.Ordinal) &&
+            mobile.Contains("--lua-desync=fakedsplit:", StringComparison.Ordinal) &&
+            mobile.Contains("--filter-udp=443 --hostlist=files\\list-deadbydaylight.txt --filter-l7=quic --payload=quic_initial --out-range=-d2 --lua-desync=fake:blob=fake_quic_google:repeats=2", StringComparison.Ordinal),
         "Mobile Dead by Daylight route is not bounded");
 }
 
@@ -518,17 +522,17 @@ static void TestMobileTelegramStrategies()
     var profiles = new BypassProfileSettings { TelegramWeb = true };
     var strong = WinwsProfileComposer.Compose(profiles, "moderate", new(), null, null, 0,
         mobileCompatibilityMode: true, telegramStrategy: "strong");
-    Require(strong.Contains("--dpi-desync=fake,multidisorder", StringComparison.Ordinal) &&
-            strong.Contains("--dpi-desync-fooling=badseq", StringComparison.Ordinal) &&
-            strong.Contains("--dpi-desync-repeats=6", StringComparison.Ordinal) &&
-            strong.Contains("--dpi-desync-cutoff=n3", StringComparison.Ordinal),
+    Require(strong.Contains("--lua-desync=fake:blob=fake_tls_max:repeats=6:tcp_ack=-66000:tcp_ts_up", StringComparison.Ordinal) &&
+            strong.Contains("--lua-desync=multidisorder:", StringComparison.Ordinal) &&
+            strong.Contains("--out-range=-n3", StringComparison.Ordinal),
         "Strong mobile Telegram strategy is incomplete");
     Require(!strong.Contains("list-telegram-ipset.txt", StringComparison.Ordinal),
         "Strong mobile Telegram strategy captured raw Telegram IP ranges");
 
     var balanced = WinwsProfileComposer.Compose(profiles, "moderate", new(), null, null, 0,
         mobileCompatibilityMode: true, telegramStrategy: "balanced");
-    Require(balanced.Contains("--dpi-desync=fake,fakedsplit", StringComparison.Ordinal),
+    Require(balanced.Contains("--lua-desync=fake:blob=fake_tls_max:repeats=4", StringComparison.Ordinal) &&
+            balanced.Contains("--lua-desync=fakedsplit:", StringComparison.Ordinal),
         "Fallback Telegram strategy is not the narrow balanced variant");
     Require(WinwsProfileComposer.NormalizeTelegramStrategy("unknown") == "strong" &&
             WinwsProfileComposer.NormalizeTelegramStrategy("BALANCED") == "balanced",
@@ -640,9 +644,9 @@ static void TestWarpDpiExclusions()
 static void TestWarpBootstrap()
 {
     var command = WinwsProfileComposer.ComposeWarpBootstrap();
-    Require(command.Contains("--wf-tcp=443", StringComparison.Ordinal), "Bootstrap TCP capture is missing");
-    Require(!command.Contains("--wf-tcp=80", StringComparison.Ordinal), "Bootstrap captures arbitrary HTTP");
-    Require(command.Contains("--wf-udp=443,2408", StringComparison.Ordinal), "Bootstrap UDP capture is not narrow");
+    Require(command.Contains("--wf-tcp-out=443", StringComparison.Ordinal), "Bootstrap TCP capture is missing");
+    Require(!command.Contains("--wf-tcp-out=80", StringComparison.Ordinal), "Bootstrap captures arbitrary HTTP");
+    Require(command.Contains("--wf-udp-out=443,2408", StringComparison.Ordinal), "Bootstrap UDP capture is not narrow");
     Require(command.Contains("--hostlist=files\\list-warp.txt", StringComparison.Ordinal), "Bootstrap host allowlist is missing");
     Require(command.Contains("--filter-udp=2408", StringComparison.Ordinal), "WARP transport rule is missing");
     Require(!command.Contains("list-youtube.txt", StringComparison.Ordinal), "Bootstrap unexpectedly includes YouTube");
@@ -885,10 +889,11 @@ static void TestMobileServiceStrategies()
         youtubeMobileStrategy: "primary", discordMobileStrategy: "primary", telegramStrategy: "strong");
     var discordFallback = WinwsProfileComposer.Compose(profiles, "moderate", new(), null, null, mobileCompatibilityMode: true,
         youtubeMobileStrategy: "primary", discordMobileStrategy: "fallback", telegramStrategy: "strong");
-    Require(primary.Contains("--ip-id=zero", StringComparison.Ordinal), "Primary YouTube strategy is missing");
-    Require(discordFallback.Contains("--hostlist=files\\list-discord.txt --dpi-desync=fake,multidisorder", StringComparison.Ordinal),
+    Require(primary.Contains("ip_id=zero", StringComparison.Ordinal), "Primary YouTube strategy is missing");
+    Require(discordFallback.Contains("--hostlist=files\\list-discord.txt --payload=tls_client_hello --out-range=-n3 --lua-desync=fake:blob=fake_tls_google:repeats=6", StringComparison.Ordinal) &&
+            discordFallback.Contains("--lua-desync=multidisorder:", StringComparison.Ordinal),
         "Discord did not switch to its own fallback strategy");
-    Require(discordFallback.Contains("--hostlist-domains=googlevideo.com,video.google.com,redirector.googlevideo.com --ip-id=zero", StringComparison.Ordinal),
+    Require(discordFallback.Contains("--hostlist-domains=googlevideo.com,video.google.com,redirector.googlevideo.com --payload=tls_client_hello --out-range=-n3 --lua-desync=fake:blob=fake_tls_google:repeats=2:tcp_ack=-66000:tcp_ts_up:tls_mod=rnd,dupsid,sni=www.google.com:ip_id=zero", StringComparison.Ordinal),
         "Changing Discord unexpectedly changed YouTube");
     Require(MobileRoutePolicy.AlternateStrategy("fallback") == "primary" &&
             MobileRoutePolicy.AlternateStrategy("primary") == "fallback",

@@ -9,6 +9,8 @@ public partial class App : System.Windows.Application
     private System.Threading.Mutex? _instance;
     private EventWaitHandle? _showWindow;
     private RegisteredWaitHandle? _activation;
+    internal static Action? EmergencyCleanup;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         var user=System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value??Environment.UserName;
@@ -25,6 +27,7 @@ public partial class App : System.Windows.Application
     }
     protected override void OnExit(ExitEventArgs e)
     {
+        RunEmergencyCleanup();
         try{_instance?.ReleaseMutex();}catch(ApplicationException){}
         _activation?.Unregister(null);
         _showWindow?.Dispose();
@@ -32,12 +35,26 @@ public partial class App : System.Windows.Application
     }
     public App()
     {
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RunEmergencyCleanup();
+        AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
+        {
+            if (eventArgs.ExceptionObject is Exception ex)
+                WriteCrashLog("AppDomain unhandled", ex);
+            if (eventArgs.IsTerminating)
+                RunEmergencyCleanup();
+        };
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
         {
             WriteCrashLog("Unobserved task", eventArgs.Exception);
             eventArgs.SetObserved();
         };
+    }
+
+    internal static void RunEmergencyCleanup()
+    {
+        var cleanup = Interlocked.Exchange(ref EmergencyCleanup, null);
+        try { cleanup?.Invoke(); } catch { }
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs eventArgs)

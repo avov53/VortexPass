@@ -15,7 +15,7 @@ internal static class YoutubePersonalizationTests
             foreach(var rule in trial.Split(" --new").Where(WinwsProfileComposer.IsYoutubeRule))
             {
                 Check(!rule.Contains("seqovl"),"Personalized YouTube inherited global overlap");
-                Check(!rule.Contains("--dpi-desync-repeats=4")&&!rule.Contains("--dpi-desync-repeats=3"),"Personalized YouTube inherited global repeat counts");
+                Check(!rule.Contains("repeats=4")&&!rule.Contains("repeats=3"),"Personalized YouTube inherited global repeat counts");
             }
         }
         var legacy=original.Key;var restored=JsonSerializer.Deserialize<AdvisorStrategySpec>(JsonSerializer.Serialize(original))!;Check(restored.Key==legacy,"Absent YouTube parameters changed an old key");

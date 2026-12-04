@@ -66,14 +66,16 @@ public static class YoutubePersonalizedSearch
                 {progress("ИИ недоступен или не вернул допустимых параметров; используется измеренный резерв",measured.Count);}
             }
             var personalLimit=searchMode=="extended"?16:4;var personalCount=0;
-            var catalog=StrategyCatalog.Ordered(baseline.Level,initial.Groups).Select(e=>baseline with{YouTube=e.Id,YouTubeParameters=null});
+            var catalog=(baseline.EngineVersion == (int)EngineKind.WinwsV1
+                ? StrategyCatalog.Ordered(baseline.Level,initial.Groups).Select(e=>baseline with{YouTube=e.Id,YouTubeParameters=null})
+                : Winws2StrategyCatalog.Ordered(baseline.Level,initial.Groups).Select(e=>baseline with{YouTube=e.Id,YouTubeParameters=null}));
             foreach(var proposal in proposals.Concat(catalog))
             {
                 if(personalCount>=personalLimit)break;
                 AdvisorStrategySpec candidate;try{candidate=Project(baseline,proposal);}catch(ArgumentException){continue;}
                 // Reserve time for a fallback screen and three confirmation rounds.
                 if(limit-watch.Elapsed<TimeSpan.FromSeconds(40))break;
-                if(await Measure(candidate) is not null)personalCount++;
+                try{if(await Measure(candidate) is not null)personalCount++;}catch(ArgumentException){continue;}
             }
             if(!measured.Any(ContentScreened))await Measure(fallback);
             var finalists=measured.Where(c=>c.Strategy==baseline&&c.PageScreened).Concat(Rank(measured.Where(c=>c.PageScreened))).DistinctBy(c=>key(c.Strategy)).Take(2).ToArray();

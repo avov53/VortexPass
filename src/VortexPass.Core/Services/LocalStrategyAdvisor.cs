@@ -52,7 +52,7 @@ public sealed class LocalStrategyAdvisor(ILocalStrategyModel model,TimeSpan? sea
                     "Локальная модель не вернула допустимый результат; продолжаем подбор встроенными вариантами"));return [];}
             }
             var proxyOnly=request.TelegramWebRoute=="warpProxy"&&request.Services.All(s=>s is "telegram" or "telegram-desktop");
-            var control=session.CurrentStrategy??new(){Level=request.Level,Tuning=request.PreferredTuning};
+            var control=(session.CurrentStrategy??new(){EngineVersion=request.EngineVersion,Level=request.Level,Tuning=request.PreferredTuning}) with { EngineVersion = request.EngineVersion };
             progress(new("testing","Исходная диагностика сети для локальной модели",0,4,1));
             originalStrategy = control;
             var baseline=await session.CheckCurrentSamplesAsync(1,token);
@@ -81,7 +81,8 @@ public sealed class LocalStrategyAdvisor(ILocalStrategyModel model,TimeSpan? sea
             }
             var recent = history.Where(r => r.FullyConfirmed && r.Strategy.Level == request.Level &&
                 r.Services.Select(e => e.Service).Order().SequenceEqual(request.Services.Order())).Take(1);
-            var proposed = recent.Select(r => r.Strategy).Concat(await proposal).ToArray();
+            var rawProposed = recent.Select(r => r.Strategy).Concat(await proposal).ToArray();
+            var proposed = AdvisorStrategyPolicy.FilterValidCandidatesOrFallback(rawProposed, request, control, baseline).ToArray();
             var youtubeSelected=request.Services.Contains("youtube");
             if(youtubeSelected)
             {
@@ -108,7 +109,9 @@ public sealed class LocalStrategyAdvisor(ILocalStrategyModel model,TimeSpan? sea
             var screened=new HashSet<string>{session.ConfigurationKey(control)};
             foreach(var spec in candidates.DistinctBy(session.ConfigurationKey).Where(s=>!screened.Contains(session.ConfigurationKey(s))).Take(request.SearchMode=="extended"?17:5))
             {
-                token.ThrowIfCancellationRequested();AdvisorStrategyPolicy.Validate(spec,request.Level);
+                token.ThrowIfCancellationRequested();
+                try { AdvisorStrategyPolicy.Validate(spec, request.Level); }
+                catch (ArgumentException) { continue; }
                 if(!screened.Add(session.ConfigurationKey(spec)))continue;
                 progress(new("testing","Короткий отбор конфигураций",screened.Count-1,request.SearchMode=="extended"?18:6));
                 IReadOnlyList<AdvisorServiceEvidence> evidence;try{evidence=await Screen(spec,token);}catch(CatalogScreenLimitException){break;}results.Add(Measured(spec,evidence));
@@ -228,7 +231,7 @@ public sealed class LocalStrategyAdvisor(ILocalStrategyModel model,TimeSpan? sea
         if(YoutubePagePassed(services.FirstOrDefault(s=>s.Service=="youtube")))reason+=" Страница YouTube отвечает; подтверждение видео учитывается отдельно.";
         reason += latency.HasValue ? $" Медиана транспортного ответа {latency} мс." : " Задержка не измерена.";
         return new(Guid.NewGuid().ToString("N"), spec, provider, confirmed, measurable.Length, full, latency, jitter, reason, services, RouteProbePolicy.Version,
-            YoutubeProbeVersion:services.Any(s=>s.Service=="youtube"&&s.Groups?.Any(g=>g.Id=="page")==true)?YoutubeOnlyPolicy.ProbeVersion:0,YoutubeSearchVersion:spec.YouTubeParameters is null?0:YoutubeParametersPolicy.SearchVersion);
+            YoutubeProbeVersion:services.Any(s=>s.Service=="youtube"&&s.Groups?.Any(g=>g.Id=="page")==true)?YoutubeOnlyPolicy.ProbeVersion:0,YoutubeSearchVersion:spec.YouTubeParameters is null?0:YoutubeParametersPolicy.SearchVersion,EngineVersion:spec.EngineVersion);
     }
 
     public static long? Median(IEnumerable<long> values)
