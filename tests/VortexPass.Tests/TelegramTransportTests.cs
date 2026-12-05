@@ -41,7 +41,7 @@ internal static class TelegramTransportTests
             }
             finally { listener.Stop(); }
         }
-        Check(DnsModePolicy.Normalize("invalid") == "google-udp" && DnsModePolicy.Normalize("doh")=="doh" && !DnsModePolicy.UsesGuard("system") && DnsModePolicy.UsesGuard("google-udp"), "DNS modes unsafe");
+        Check(DnsModePolicy.Normalize("invalid") == "auto" && DnsModePolicy.Normalize("doh")=="doh" && !DnsModePolicy.UsesGuard("system") && DnsModePolicy.UsesGuard("google-udp"), "DNS modes unsafe");
     }
 
     private static async Task Serve(WebSocket socket, bool corrupt, CancellationToken token)

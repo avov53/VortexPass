@@ -7,6 +7,64 @@ using Microsoft.Win32;
 using VortexPass.Core.Services;
 using Guard=VortexPass.DnsGuard.Program;
 
+foreach (var mode in new[]{ "auto", "google-udp", "doh" })
+{
+    var pool = Guard.CreateProviders(mode);
+    if (pool[0].PlainDns != (mode == "google-udp") || pool.Any(p=>p.PlainDns) != (mode != "doh"))
+        throw new Exception("Wrong primary or fallback transport for " + mode);
+    foreach(var provider in pool) provider.Client.Dispose();
+}
+foreach(var local in new[]{"printer","pc.office.example","nas.local","1.31.172.in-addr.arpa","1.0.168.192.in-addr.arpa","0.d.f.ip6.arpa","home.arpa"})
+    if(!DnsModePolicy.IsLocal(local,"office.example")) throw new Exception("Local DNS leak: " + local);
+foreach(var name in new[]{"discord.com","8.8.8.8.in-addr.arpa","1.32.172.in-addr.arpa","not-office.example","e164.arpa"})
+    if(DnsModePolicy.IsLocal(name,"office.example")) throw new Exception("Public name treated as local: " + name);
+if(!DnsModePolicy.IsSinkhole(IPAddress.Loopback)||DnsModePolicy.IsSinkhole(IPAddress.Parse("8.8.8.8")))
+    throw new Exception("Invalid UDP sinkhole classification");
+// Use a real local UDP upstream and deterministic DoH replies for the default policy.
+using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+using (var udpFixture = new UdpClient(new IPEndPoint(IPAddress.Loopback,0)))
+using (var browser = new UdpClient(AddressFamily.InterNetwork))
+{
+    var doh = new FakeDoh();
+    var port = ((IPEndPoint)udpFixture.Client.LocalEndPoint!).Port;
+    await using var guard = new Guard.DnsServer([
+        new("DoH",new("https://fixture.invalid/"),[],new HttpClient(doh)),
+        new("UDP",new("https://fixture.invalid/"),[IPAddress.Loopback],new HttpClient(),true,port)]);
+    await guard.BindAsync(deadline.Token,0);
+    var listener = guard.RunAsync(deadline.Token);
+    async Task<DnsWireResult> Ask(string name)
+    {
+        var q = AdvancedRouteTests.Question(name);
+        await browser.SendAsync(q,new IPEndPoint(IPAddress.Loopback,guard.Port),deadline.Token);
+        return DnsWirePolicy.Inspect(q,(await browser.ReceiveAsync(deadline.Token)).Buffer);
+    }
+    if (!(await Ask("cached.example")).HasAddress || udpFixture.Available != 0)
+        throw new Exception("Auto did not use DoH first");
+    var calls = doh.Calls;
+    if ((await Ask("printer.local")).ResponseCode != 2 || doh.Calls != calls || udpFixture.Available != 0)
+        throw new Exception("Private name leaked to a public udpFixture");
+    guard.ClearCache(); doh.ServFail = true;
+    async Task Reply(byte[] address)
+    {
+        var packet = await udpFixture.ReceiveAsync(deadline.Token);
+        await udpFixture.SendAsync(AdvancedRouteTests.Answer(packet.Buffer, bytes:address),packet.RemoteEndPoint,deadline.Token);
+    }
+    var reply = Reply([1,2,3,4]);
+    if (!(await Ask("cached.example")).HasAddress || doh.Calls <= calls || guard.CurrentResolver != "UDP")
+        throw new Exception("Auto failed to rotate on DoH SERVFAIL after cache invalidation");
+    await reply;
+    reply = Reply([127,0,0,1]);
+    if ((await Ask("sinkhole.example")).ResponseCode != 2) throw new Exception("UDP sinkhole accepted");
+    await reply;
+    deadline.Cancel();
+    try { await listener; } catch(OperationCanceledException) {}
+}
+var cleanupOrder=new List<string>();
+var failures=await NetworkCleanup.RunAsync(
+    ("DNS",()=>{cleanupOrder.Add("DNS");throw new IOException("fixture");}),
+    ("PAC",()=>{cleanupOrder.Add("PAC");return Task.CompletedTask;}));
+if(failures.Count!=1 || !cleanupOrder.SequenceEqual(new[]{"DNS","PAC"}))throw new Exception("Recovery skipped a component");
+Console.WriteLine("PASS independent recovery steps after a failure");
 // Inspect the real snapshot writer without ever applying DNS settings.
 var capture=(Task<VortexPass.Core.Models.DnsAdapterSnapshot?>)typeof(Guard).GetMethod("CaptureActiveAdapterAsync",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[])!;
 var snapshot=await capture;
@@ -84,6 +142,38 @@ try
  await fixture;
 }
 finally { upstream.Stop(); }
+// Drop upstream datagrams while keeping the port open. Only the DoH reserve can answer.
+using (var silentUdp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+using (var primaryClient = new HttpClient())
+using (var reserveClient = new HttpClient(new FakeDoh()))
+await using (var mixed = new Guard.DnsServer([
+    new("silent UDP", new("https://fixture.invalid/"), [IPAddress.Loopback], primaryClient, true, ((IPEndPoint)silentUdp.Client.LocalEndPoint!).Port),
+    new("reserve DoH", new("https://fixture.invalid/dns-query"), [], reserveClient)]))
+{
+    await mixed.BindAsync(lifetime.Token, 0);
+    if ((await mixed.SelectProviderAsync(lifetime.Token))?.Name != "reserve DoH")
+        throw new Exception("Unavailable UDP prevented startup with healthy DoH");
+    using var run = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+    var listen = mixed.RunAsync(run.Token);
+    if (!await mixed.CheckLoopbackAsync(run.Token)) throw new Exception("Reserve failed through local DNS listener");
+    while (silentUdp.Available > 0) await silentUdp.ReceiveAsync(lifetime.Token);
+    var startupReply = Task.Run(async () => {
+        var query = await silentUdp.ReceiveAsync(lifetime.Token);
+        await silentUdp.SendAsync(AdvancedRouteTests.Answer(query.Buffer), query.RemoteEndPoint, lifetime.Token);
+    });
+    if ((await mixed.SelectProviderAsync(lifetime.Token))?.Name != "silent UDP")
+        throw new Exception("Healthy UDP should be preferred");
+    await startupReply;
+    using var client = new UdpClient(AddressFamily.InterNetwork);
+    var runtimeQuestion = AdvancedRouteTests.Question("lost-udp.example");
+    await client.SendAsync(runtimeQuestion, new IPEndPoint(IPAddress.Loopback, mixed.Port), lifetime.Token);
+    var runtimeReply = await client.ReceiveAsync(lifetime.Token);
+    if (!DnsWirePolicy.Inspect(runtimeQuestion, runtimeReply.Buffer).HasAddress || mixed.CurrentResolver != "reserve DoH")
+        throw new Exception("Live UDP loss failed to switch to verified DoH");
+    run.Cancel();
+    try { await listen; } catch (OperationCanceledException) { }
+    Console.WriteLine("PASS unavailable UDP to DoH via local listener");
+}
 // Resolver health is independent of a selected domain returning NXDOMAIN.
 using(var healthyClient=new HttpClient(new FakeDoh {MissingHost="blocked.example"}))
 await using(var healthyServer=new Guard.DnsServer([new("fixture-health",new("https://fixture.invalid/dns-query"),[],healthyClient)],["blocked.example"]))
@@ -133,7 +223,9 @@ await using(var stable=new Guard.DnsServer([new("primary",new("https://fixture.i
  firstFixture.Fail=true;
  var query=AdvancedRouteTests.Question("transport-fallback.example");using var client=new UdpClient();await client.SendAsync(query,new IPEndPoint(IPAddress.Loopback,stable.Port),lifetime.Token);
  var fallback=(await client.ReceiveAsync(lifetime.Token)).Buffer;
- if(!DnsWirePolicy.Inspect(query,fallback).HasAddress||reserveFixture.Calls<=reserveBefore||changed!=0)throw new Exception("Ordered transport fallback failed or changed primary selection");
+ if(!DnsWirePolicy.Inspect(query,fallback).HasAddress||reserveFixture.Calls<=reserveBefore||changed!=1)throw new Exception("Ordered transport fallback failed or changed primary selection");
+ firstFixture.Fail=false; firstFixture.ServFail=true; stable.ResetProviderRejections();
+ if((await stable.SelectProviderAsync(lifetime.Token))?.Name!="reserve")throw new Exception("SERVFAIL passed startup health check");
  Console.WriteLine("PASS production DNS: parallel NXDOMAIN/NODATA preserve primary, transport uses reserve, default logs omit names");
 }
 var robloxPrimary=new FakeDoh();var robloxSecure=new FakeDoh();
@@ -152,12 +244,13 @@ Console.WriteLine("PASS real DNS UDP/TCP server on temporary loopback port: coal
 
 sealed class FakeDoh:HttpMessageHandler
 {
- public int Calls;public bool Slow,Fail; public string? MissingHost;
+ public int Calls;public bool Slow,Fail,ServFail; public string? MissingHost;
  protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
  {
   Interlocked.Increment(ref Calls);await Task.Delay(Slow?6000:50,token);if(Fail)throw new HttpRequestException("fixture failure");
   var query=await request.Content!.ReadAsByteArrayAsync(token);byte[] payload;
-  if(DnsWirePolicy.QuestionName(query)==MissingHost){payload=query.ToArray();payload[2]=0x81;payload[3]=0x83;}
+  if(ServFail){payload=DnsWirePolicy.ServFail(query);}
+  else if(DnsWirePolicy.QuestionName(query)==MissingHost){payload=query.ToArray();payload[2]=0x81;payload[3]=0x83;}
   else if(query[^3]==28){payload=query.ToArray();payload[2]=0x81;payload[3]=0x80;}
   else payload=AdvancedRouteTests.Answer(query);
   return new(HttpStatusCode.OK){Content=new ByteArrayContent(payload)};

@@ -6,12 +6,16 @@ namespace VortexPass.Core.Services;
 public sealed class SystemProxyManager
 {
     private const string InternetSettings = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    private readonly string _registryPath;
+    private readonly Action _notify;
     private readonly string _backupPath;
     private readonly string _ownerPath;
     private string? _ownedPacUrl;
 
-    public SystemProxyManager(string appDataDirectory)
+    public SystemProxyManager(string appDataDirectory) : this(appDataDirectory, InternetSettings, NotifyWindows) {}
+    internal SystemProxyManager(string appDataDirectory,string registryPath,Action notify)
     {
+        _registryPath=registryPath; _notify=notify;
         Directory.CreateDirectory(appDataDirectory);
         _backupPath = Path.Combine(appDataDirectory, "proxy-backup.txt");
         _ownerPath = Path.Combine(appDataDirectory, "proxy-owner.txt");
@@ -21,18 +25,18 @@ public sealed class SystemProxyManager
     public void ApplyPac(Uri pacUrl)
     {
         EnsureCanApply();
-        using var key = Registry.CurrentUser.CreateSubKey(InternetSettings, writable: true);
+        using var key = Registry.CurrentUser.CreateSubKey(_registryPath, writable: true);
         var existing = key.GetValue("AutoConfigURL") as string;
-        if (!string.Equals(existing, _ownedPacUrl, StringComparison.OrdinalIgnoreCase))
+        if (_ownedPacUrl is null || !string.Equals(existing, _ownedPacUrl, StringComparison.OrdinalIgnoreCase))
             File.WriteAllText(_backupPath, existing ?? string.Empty);
         _ownedPacUrl = pacUrl.AbsoluteUri;
         File.WriteAllText(_ownerPath, _ownedPacUrl);
         key.SetValue("AutoConfigURL", _ownedPacUrl, RegistryValueKind.String);
-        NotifyWindows();
+        _notify();
     }
     public void EnsureCanApply()
     {
-        using var key=Registry.CurrentUser.OpenSubKey(InternetSettings);
+        using var key=Registry.CurrentUser.OpenSubKey(_registryPath);
         var pac=key?.GetValue("AutoConfigURL") as string;
         var manual=Convert.ToInt32(key?.GetValue("ProxyEnable")??0)==1;
         if(manual||!string.IsNullOrWhiteSpace(pac)&&!string.Equals(pac,_ownedPacUrl,StringComparison.OrdinalIgnoreCase))
@@ -41,8 +45,8 @@ public sealed class SystemProxyManager
 
     public void RestoreIfOwned()
     {
-        if (_ownedPacUrl is null || !File.Exists(_backupPath)) return;
-        using var key = Registry.CurrentUser.CreateSubKey(InternetSettings, writable: true);
+        if (_ownedPacUrl is null) return;
+        using var key = Registry.CurrentUser.CreateSubKey(_registryPath, writable: true);
         var current = key.GetValue("AutoConfigURL") as string;
         if (!string.Equals(current, _ownedPacUrl, StringComparison.OrdinalIgnoreCase))
         {
@@ -51,13 +55,15 @@ public sealed class SystemProxyManager
             _ownedPacUrl = null;
             return;
         }
-        var previous = File.ReadAllText(_backupPath);
+        // Older builds omitted the empty backup on the first install of a PAC.
+        // EnsureCanApply permits taking ownership only when the previous PAC is empty.
+        var previous = File.Exists(_backupPath) ? File.ReadAllText(_backupPath) : string.Empty;
         if (string.IsNullOrWhiteSpace(previous)) key.DeleteValue("AutoConfigURL", throwOnMissingValue: false);
         else key.SetValue("AutoConfigURL", previous, RegistryValueKind.String);
         File.Delete(_backupPath);
         File.Delete(_ownerPath);
         _ownedPacUrl = null;
-        NotifyWindows();
+        _notify();
     }
 
     private static void NotifyWindows()
@@ -73,7 +79,7 @@ public sealed class SystemProxyManager
     public bool IsOwnedPacApplied()
     {
         if (string.IsNullOrWhiteSpace(_ownedPacUrl)) return false;
-        using var key = Registry.CurrentUser.OpenSubKey(InternetSettings, writable: false);
+        using var key = Registry.CurrentUser.OpenSubKey(_registryPath, writable: false);
         return string.Equals(key?.GetValue("AutoConfigURL") as string, _ownedPacUrl, StringComparison.OrdinalIgnoreCase);
     }
 

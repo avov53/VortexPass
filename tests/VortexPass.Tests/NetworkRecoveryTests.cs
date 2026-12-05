@@ -17,8 +17,8 @@ internal static class NetworkRecoveryTests
         var profile=new SavedConnectionProfile {Id=Guid.NewGuid().ToString(),Name="Roblox",Games=["roblox"],RobloxAssetsMode="enhanced"};
         var portable=ProfileTransferService.Export(profile);
         Check(ProfileTransferService.Parse(portable).RobloxAssetsMode=="enhanced","Exchange lost enhanced mode");
-        using(var document=JsonDocument.Parse(portable))Check(document.RootElement.GetProperty("version").GetInt32()==5,"Exchange version not upgraded");
-        var legacy=portable.Replace("\"version\": 5","\"version\": 3");
+        using(var document=JsonDocument.Parse(portable))Check(document.RootElement.GetProperty("version").GetInt32()==6,"Exchange version not upgraded");
+        var legacy=portable.Replace("\"version\": 6","\"version\": 3");
         Check(ProfileTransferService.Parse(legacy).RobloxAssetsMode=="standard","Legacy import changed behavior");
         Check(JsonSerializer.Deserialize<SavedConnectionProfile>("{}")!.RobloxAssetsMode=="standard"&&new SaveConnectionRequest().RobloxAssetsMode=="auto","Old/new profile defaults wrong");
         var proof=DraftRecommendationPolicy.Composition(profile);profile.RobloxAssetsMode="auto";
@@ -35,7 +35,7 @@ internal static class NetworkRecoveryTests
             {
                 var robloxTcp=oldRules[i].Contains("--filter-tcp=")&&(oldRules[i].Contains("list-roblox")||oldRules[i].Contains("rbxcdn")||oldRules[i].Contains("thumbnails.roblox.com"));
                 if(!robloxTcp)Check(oldRules[i]==newRules[i],"Roblox changed other services or gameplay UDP");
-                else Check(newRules[i].Contains("--dpi-desync-cutoff=n3"),"Roblox did not bound handshake processing");
+                else Check(newRules[i].Contains("--out-range=-n3"),"Roblox did not bound handshake processing");
                 if(robloxTcp)Check(!newRules[i].Contains("seqovl"),"Roblox candidate still injects overlapping TLS bytes");
             }
         }
@@ -106,7 +106,7 @@ internal static class NetworkRecoveryTests
             {
                 PlainDnsReply reply;
                 try {reply=await DnsDiagnosticsService.QueryPlainAsync(IPAddress.Loopback,question,lifetime.Token,port);}
-                catch(Exception ex)when(state=="cancel"&&(ex is OperationCanceledException or IOException)){await fixture;continue;}
+                catch(Exception ex)when(state=="cancel"&&(ex is OperationCanceledException or IOException||ex is InvalidOperationException&&lifetime.IsCancellationRequested)){await fixture;continue;}
                 Check(state!="cancel","TCP retry ignored cancellation");
                 var wire=DnsWirePolicy.Inspect(question,reply.Payload);
                 Check(wire.HasAddress==!(state is "real-nxdomain" or "tcp-unavailable" or "aaaa-nodata"),"Negative UDP fallback misclassified "+state);

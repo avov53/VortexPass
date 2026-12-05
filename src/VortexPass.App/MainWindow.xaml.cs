@@ -118,6 +118,13 @@ public partial class MainWindow : Window
         _domainLists = new UserDomainListService(appData);
         _components.StatusChanged += ComponentStatusChanged;
         _components.DiagnosticReceived += ComponentDiagnosticReceived;
+        App.EmergencyCleanup = () =>
+        {
+            try { _advisorCts?.Cancel(); } catch { }
+            try { _profileApplyCts?.Cancel(); } catch { }
+            try { _warpBootstrap.Dispose(); } catch { }
+            try { _components.Dispose(); } catch { }
+        };
 
         _trayIcon = new Forms.NotifyIcon
         {
@@ -178,7 +185,14 @@ public partial class MainWindow : Window
         if (await TryInstallPendingUpdateOnStartupAsync()) return;
         try { await _dnsGuard.RecoverStaleAsync(_lifetime.Token); }
         catch (Exception ex) { await AppendApplicationLogLineAsync($"[ERROR] DNS recovery: {ex.Message}"); }
-        _settings = await _settingsStore.LoadAsync(_lifetime.Token);
+        try { _settings = await _settingsStore.LoadAsync(_lifetime.Token); }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            App.WriteCrashLog("Load settings.json", ex);
+            System.Windows.MessageBox.Show($"Не удалось прочитать settings.json. Проверьте файл в {_settingsStore.DirectoryPath}. Подробности записаны в crash.log.", "VortexPass", MessageBoxButton.OK, MessageBoxImage.Error);
+            System.Windows.Application.Current.Shutdown(1);
+            return;
+        }
         _settingsLoaded = true;
         _settings.Profiles ??= new BypassProfileSettings();
         _settings.GameFilter ??= new GameFilterSettings();
@@ -372,12 +386,13 @@ public partial class MainWindow : Window
         _trayIcon.Visible = true;
         await _components.LoadManifestAsync(_lifetime.Token);
         await LogToUiAsync("info","Автозапуск: "+StartupConnectionPolicy.Reason(_settings,isStartup)+$"; профиль выбран={!string.IsNullOrEmpty(_settings.StartupConnectionId)}; существует={_settings.SavedConnections.Any(p=>p.Id==_settings.StartupConnectionId)}.");
-        if (isStartup && _settings.StartWithWindows && _settings.StartProtectionOnStartup)
-            _startupTask = StartProtectionOnWindowsStartupAsync();
+        _startupReady = true;
+        if (isStartup || _startupRequested || ((App)System.Windows.Application.Current).PendingWindowsAutoconnect) RequestWindowsAutoconnect();
 
         var webDirectory = Path.Combine(AppContext.BaseDirectory, "web");
         if (!File.Exists(Path.Combine(webDirectory, "index.html")))
         {
+            App.WriteCrashLog("Startup files", new FileNotFoundException("web/index.html", webDirectory));
             System.Windows.MessageBox.Show("Не найдены файлы интерфейса. Запустите dist.bat заново.", "VortexPass", MessageBoxButton.OK, MessageBoxImage.Error);
             await ShutdownAsync();
             return;
@@ -385,7 +400,9 @@ public partial class MainWindow : Window
 
         try
         {
-            await DesignView.EnsureCoreWebView2Async();
+            var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VortexPass", "WebView2");
+            var webEnvironment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData);
+            await DesignView.EnsureCoreWebView2Async(webEnvironment);
             DesignView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             DesignView.CoreWebView2.Settings.AreDevToolsEnabled = false;
             DesignView.CoreWebView2.WebMessageReceived += WebViewMessageReceived;
@@ -470,7 +487,10 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show($"Не удалось запустить интерфейс VortexPass.\n{ex.Message}", "VortexPass", MessageBoxButton.OK, MessageBoxImage.Error);
+            App.WriteCrashLog("WebView2 startup", ex);
+            if (ex is WebView2RuntimeNotFoundException && System.Windows.MessageBox.Show("Для интерфейса нужен Microsoft Edge WebView2 Runtime. Открыть страницу установки Microsoft?", "VortexPass", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://developer.microsoft.com/microsoft-edge/webview2/") { UseShellExecute = true });
+            else System.Windows.MessageBox.Show($"Не удалось запустить интерфейс VortexPass.\n{ex.Message}", "VortexPass", MessageBoxButton.OK, MessageBoxImage.Error);
             await ShutdownAsync();
         }
     }
@@ -534,14 +554,6 @@ public partial class MainWindow : Window
                     await _settingsStore.SaveAsync(_settings);
                     await PublishSettingsStatusAsync();
                     break;
-                case "settings.seasonalIcon":
-                    _seasonalIcon=value;
-                    var iconPath=Path.Combine(AppContext.BaseDirectory,"Assets",value?"Halloween.ico":"VortexPass.ico");
-                    if(File.Exists(iconPath)){
-                        Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(iconPath));
-                        var oldIcon=_trayIcon.Icon;_trayIcon.Icon=new System.Drawing.Icon(iconPath);oldIcon?.Dispose();
-                    }
-                    break;
                 case "settings.appearance":
                     _settings.Theme = root.TryGetProperty("theme", out var appearanceTheme) && appearanceTheme.GetString() == "light" ? "light" : "dark";
                     _settings.ReduceMotion = root.TryGetProperty("reduceMotion", out var reduced) && reduced.ValueKind == JsonValueKind.True;
@@ -569,7 +581,7 @@ public partial class MainWindow : Window
                     if (!_advisorRunning && !_protectionTransitioning && dns is "auto" or "google" or "cloudflare" or "quad9")
                     {
                         _settings.SelectedDnsProvider = dns;
-                        if (DnsModePolicy.Normalize(_settings.DnsMode) == "doh")
+                        if (DnsModePolicy.Normalize(_settings.DnsMode) is "doh" or "auto")
                             await RestartSelectedDnsAsync();
                         await _settingsStore.SaveAsync(_settings);
                         await PublishSettingsStatusAsync();
@@ -579,7 +591,7 @@ public partial class MainWindow : Window
                 case "settings.dnsMode":
                     if (_advisorRunning || _protectionTransitioning) break;
                     var dnsMode = root.TryGetProperty("mode", out var rawDnsMode) ? rawDnsMode.GetString() : null;
-                    if (dnsMode is not ("system" or "google-udp" or "doh")) break;
+                    if (dnsMode is not ("auto" or "system" or "google-udp" or "doh")) break;
                     _settings.DnsMode = dnsMode;
                     if(dnsMode=="google-udp")_settings.GoogleDnsAddress="auto";
                     await RestartSelectedDnsAsync();
@@ -699,6 +711,32 @@ public partial class MainWindow : Window
                 case "gamefilter.set":
                     await SetGameFilterAsync(root);
                     break;
+                case "domains.shared.save":
+                    try
+                    {
+                        const string id = "shared-warp-domains";
+                        var domains = ReadStringArray(root,"warp").Select(WarpRoutingPlanner.NormalizeDomain)
+                            .OfType<string>().Distinct().ToList();
+                        var route = _settings.Warp.RouteProfiles.Find(profile => profile.Id == id);
+                        if(route is null && domains.Count > 0)
+                        {
+                            route = new WarpRouteProfile { Id=id, Name="Общий список WARP", Kind="site", Connection="warpProxy" };
+                            _settings.Warp.RouteProfiles.Add(route);
+                        }
+                        if(route is not null)
+                        {
+                            route.Domains=domains;
+                            route.Enabled=domains.Count>0;
+                        }
+                        await SetDomainsAsync(root);
+                        await PublishWarpStatusAsync();
+                        await PostUiAsync(new {type="domains.shared.result",success=true,detail="Списки сохранены. Изменения вступят в силу при следующем подключении."});
+                    }
+                    catch(Exception ex)
+                    {
+                        await PostUiAsync(new {type="domains.shared.result",success=false,detail=ex.Message});
+                    }
+                    break;
                 case "domains.set":
                     await SetDomainsAsync(root);
                     break;
@@ -707,6 +745,11 @@ public partial class MainWindow : Window
                     break;
                 case "telegram.proxy.configure":
                     await ConfigureTelegramProxyAsync();
+                    break;
+                case "userProxy.read":
+                case "userProxy.start":
+                case "userProxy.stop":
+                    await HandleUserProxyAsync(type,root);
                     break;
                 case "warp.toggle":
                     if(!value && (_connectionOriginalWarp is not null) && _protectionRequested)await SetProtectionAsync(false); else await SetWarpConnectedAsync(value);
@@ -778,6 +821,20 @@ public partial class MainWindow : Window
                 case "warp.profile.delete":
                     await DeleteWarpProfileAsync(root);
                     break;
+                case "warp.ai.check":
+                    var aiSite = root.GetProperty("site").GetString();
+                    if (aiSite is not ("chatgpt" or "gemini")) break;
+                    var targetUri = new Uri(aiSite == "chatgpt" ? "https://chatgpt.com/" : "https://gemini.google.com/");
+                    var activeProxy = GetWarpProxyUri();
+                    var detail = "Выборочный WARP не подключён";
+                    if (_warpStatus.State == WarpConnectionState.Connected && activeProxy is not null &&
+                        _proxyManager.IsOwnedPacApplied() && WarpRoutingPlanner.BuildPlan(_settings.Warp, WarpService.GetNetworkFingerprint()).ProxyDomains.Contains(targetUri.Host))
+                    {
+                        var siteResult = await _warpService.ProbeWebRouteAsync(targetUri, activeProxy, _lifetime.Token);
+                        detail = siteResult.Detail + (siteResult.Available ? ". Вход проверяется в браузере" : ". Маршрут можно изменить на прямой");
+                    }
+                    await PostUiAsync(new { type = "warp.ai.result", site = aiSite, detail });
+                    break;
                 case "warp.profile.toggle":
                     await ToggleWarpProfileAsync(root);
                     break;
@@ -805,6 +862,7 @@ public partial class MainWindow : Window
 
     private async Task SetWarpConnectedAsync(bool connected, CancellationToken cancellationToken=default, bool runDiagnostics=true)
     {
+        if(connected && _userPac is not null)throw new InvalidOperationException("Сначала отключите пользовательский прокси.");
         using var operation=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token,cancellationToken);
         var operationToken=operation.Token;
         if (_warpTransitioning) return;
@@ -821,6 +879,8 @@ public partial class MainWindow : Window
         _warpStatus = _warpStatus with { State = WarpConnectionState.Connecting, Detail = connected ? "Подготовка обхода WARP" : "WARP отключается", Progress = connected ? .05 : null };
         await PublishWarpStatusAsync();
         UpdateTrayState(_protectionRequested);
+        var mode = GetEffectiveWarpRoutingMode();
+        var adaptive = connected && (mode is "smart" or "proxy" || mode == "full" && WarpTransportPolicy.IsAutomatic(_settings.Warp));
         try
         {
             if (!connected)
@@ -833,12 +893,12 @@ public partial class MainWindow : Window
                     _warpStatus = await _warpService.GetStatusAsync(operationToken);
                 if (!_warpStatus.Registered)
                     throw new InvalidOperationException("Сначала выполните бесплатную регистрацию Consumer WARP во вкладке WARP.");
-                if(GetEffectiveWarpRoutingMode() is not ("smart" or "proxy"))
+                if (!adaptive)
                 {
                     await SetWarpBootstrapAsync(true, operationToken, telegramCompatibility: ShouldUseWarpForTelegram());
                     _warpStatus = await ApplyWarpClientPreferencesAsync(reconnect: false, operationToken);
                 }
-                await LogToUiAsync("info", GetEffectiveWarpRoutingMode() is "smart" or "proxy" ? "WARP: проверяем транспорт и фактический локальный прокси перед применением PAC." : "WARP bootstrap активен: применены узкие правила TCP/443, QUIC/443 и UDP/2408.");
+                await LogToUiAsync("info", adaptive ? "WARP: проверяем доступные транспорты и передачу данных." : "WARP bootstrap активен: применены узкие правила TCP/443, QUIC/443 и UDP/2408.");
             }
 
             var progress = new Progress<WarpStatus>(status =>
@@ -847,18 +907,26 @@ public partial class MainWindow : Window
                 _ = PublishWarpStatusAsync();
                 UpdateTrayState(_protectionRequested);
             });
-            _warpStatus = connected&&GetEffectiveWarpRoutingMode() is ("smart" or "proxy")
-                ?await ConnectSelectiveWarpAsync(operationToken)
+            _warpStatus = adaptive
+                ? await ConnectAdaptiveWarpAsync(mode is "smart" or "proxy", operationToken)
                 :await _warpService.SetConnectedAsync(connected, operationToken, progress);
-            if(!connected)_warpRouteConfirmed=false;
+            if (!connected)
+            {
+                _warpRouteConfirmed = false;
+                if (_warpStatus.State == WarpConnectionState.Disconnected)
+                    await RestoreStandaloneWarpEndpointAsync(operationToken);
+            }
             _settings.Warp.RequestedConnected = connected && _warpStatus.State == WarpConnectionState.Connected;
             _settings.Warp.DetectedCliPath = _warpStatus.CliPath ?? string.Empty;
             _settings.Warp.LastCheckedUtc = _warpStatus.CheckedAt;
             _settings.Warp.LastError = _warpStatus.Error ?? string.Empty;
             if (_warpStatus.State == WarpConnectionState.Connected)
             {
-                await SetWarpBootstrapAsync(true, operationToken, telegramCompatibility: ShouldUseWarpForTelegram());
-                await ApplyWarpRoutingAsync(operationToken);
+                if (!adaptive)
+                {
+                    await SetWarpBootstrapAsync(true, operationToken, telegramCompatibility: ShouldUseWarpForTelegram());
+                    await ApplyWarpRoutingAsync(operationToken);
+                }
                 await EnsureTelegramSmartRouteAsync(operationToken);
                 DnsOverrideService.InvalidateCache();
                 if(runDiagnostics) _warpDiagnostics = await _warpService.DiagnoseAsync(
@@ -884,6 +952,12 @@ public partial class MainWindow : Window
             await LogToUiAsync(_warpStatus.State == WarpConnectionState.Error ? "error" : "ok", _warpStatus.Detail);
         }
         catch(OperationCanceledException) when(operationToken.IsCancellationRequested){throw;}
+        catch (WarpProxyUnavailableException ex) when (ex.NativeRouteRestored)
+        {
+            _settings.Warp.LastError = ex.Message;
+            await _settingsStore.SaveAsync(_settings, operationToken);
+            await LogToUiAsync("warn", $"Предыдущее подключение WARP восстановлено. {ex.Message}");
+        }
         catch (Exception ex)
         {
             _warpStatus = _warpStatus with { State = WarpConnectionState.Error, Detail = ex.Message, Error = ex.Message, CheckedAt = DateTimeOffset.UtcNow };
@@ -1198,6 +1272,7 @@ public partial class MainWindow : Window
 
     private async Task ApplyWarpRoutingAsync(CancellationToken cancellationToken)
     {
+        if(_userPac is not null)throw new InvalidOperationException("Отключите пользовательский прокси перед подключением WARP.");
         var plan = WarpRoutingPlanner.BuildPlan(_settings.Warp, WarpService.GetNetworkFingerprint());
         if (plan.Conflicts.Count > 0)
             throw new InvalidOperationException($"Конфликт WARP-профилей: {string.Join("; ", plan.Conflicts)}");
@@ -1236,8 +1311,7 @@ public partial class MainWindow : Window
     private async Task StopWarpRoutingAsync(CancellationToken cancellationToken)
     {
         _warpMediaCts?.Cancel();
-        await _warpPac.StopAsync();
-        _proxyManager.RestoreIfOwned();
+        try { await _warpPac.StopAsync(); } finally { RestoreProxyUnlessWarpPacActive(); }
         if (_settings.Warp.OwnedSplitTunnelHosts.Count > 0 || _settings.Warp.OwnedSplitTunnelIps.Count > 0)
         {
             var owned = await _warpService.SyncSplitTunnelExclusionsAsync([], [], _settings.Warp.OwnedSplitTunnelHosts, _settings.Warp.OwnedSplitTunnelIps, cancellationToken);
@@ -1248,7 +1322,7 @@ public partial class MainWindow : Window
 
     private void RestoreProxyUnlessWarpPacActive()
     {
-        if (_warpPac.PacUri is null) _proxyManager.RestoreIfOwned();
+        if (_warpPac.PacUri is null && _userPac is null) _proxyManager.RestoreIfOwned();
     }
 
     private async Task UpsertWarpProfileAsync(JsonElement root)
@@ -1422,6 +1496,7 @@ public partial class MainWindow : Window
         },
         diagnostics = _warpDiagnostics is null ? null : new
         {
+            apiStatus = _warpDiagnostics.ApiStatus,
             routeActive = _warpDiagnostics.WarpRouteActive,
             dnsAvailable = _warpDiagnostics.DnsAvailable,
             latencyMs = _warpDiagnostics.LatencyMs,
@@ -1729,22 +1804,23 @@ public partial class MainWindow : Window
             _protectionTransitioning = true;
             _protectionRequested = false;
             await SendServiceSnapshotAsync();
-            if (!_advisorRunning || _advisorStopProtectionRequested)
-                await DisconnectWarpWithProtectionAsync(cancellationToken);
-            await _dnsGuard.StopAsync(cancellationToken);
-            await _components.StopAllAsync(cleanupDriver: !_warpBootstrap.IsActive);
-            await _telegramProxy.StopAsync();
-            await RestoreHostsCoreAsync();
-            RestoreProxyUnlessWarpPacActive();
+            var failures=await NetworkCleanup.RunAsync(
+                ("WARP",()=>!_advisorRunning || _advisorStopProtectionRequested ? DisconnectWarpWithProtectionAsync(CancellationToken.None) : Task.CompletedTask),
+                ("DNS",()=>_dnsGuard.StopAsync(CancellationToken.None)),
+                ("WinDivert",()=>_components.StopAllAsync(cleanupDriver:!_warpBootstrap.IsActive)),
+                ("Telegram",()=>_telegramProxy.StopAsync()),
+                ("hosts",RestoreHostsCoreAsync),
+                ("Пользовательский прокси",StopUserProxyAsync),
+                ("PAC",()=>{RestoreProxyUnlessWarpPacActive();return Task.CompletedTask;}));
+            foreach(var failure in failures) await LogToUiAsync("error",failure);
             _activeProfiles = new BypassProfileSettings();
             _protectionStarted = null;
-            await LogToUiAsync("warn", "Защита остановлена. Выбранные профили сохранены.");
+            await LogToUiAsync("info", "Защита остановлена. Выбранные профили сохранены.");
         }
         finally
         {
             _protectionTransitioning = false;
-            await SendServiceSnapshotAsync();
-            _protectionGate.Release();
+            try { await SendServiceSnapshotAsync(); } finally { _protectionGate.Release(); }
         }
         await RestoreConnectionWarpAsync(cancellationToken);
     }
@@ -2248,6 +2324,8 @@ public partial class MainWindow : Window
             }
         }
 
+        if (_warpStatus.State == WarpConnectionState.Disconnected)
+            await RestoreStandaloneWarpEndpointAsync(cancellationToken);
         _settings.Warp.RequestedConnected = false;
         _warpDiagnostics = null;
         _warpTelegramCompatibilityActive = false;
@@ -2444,7 +2522,7 @@ public partial class MainWindow : Window
     {
         if (!_mobileWarpFallbackActive && !_settings.NetworkCompatibilityProfiles.Any(item => item.MobileWarpFallbackOwned)) return;
         await _warpPac.StopAsync();
-        _proxyManager.RestoreIfOwned();
+        RestoreProxyUnlessWarpPacActive();
         if (_settings.Warp.OwnedSplitTunnelHosts.Count > 0 || _settings.Warp.OwnedSplitTunnelIps.Count > 0)
         {
             var owned = await _warpService.SyncSplitTunnelExclusionsAsync(
@@ -2703,7 +2781,13 @@ public partial class MainWindow : Window
                 _baselinePackets = counters.Packets;
                 _protectionStarted = DateTimeOffset.UtcNow;
                 var runtimeLists = await _domainLists.WriteAsync(_settings.CustomBypassDomains, _settings.ExcludedDomains, operationToken);
+                var activeEngineKind = _activeConnection is not null
+                    ? ProfileEngineMigration.PrepareRuntimeForProfile(_activeConnection, AppContext.BaseDirectory)
+                    : DpiEngineRegistry.ResolveForProfile(_settings.LocalAdvisor.AppliedEngineVersion, AppContext.BaseDirectory).Kind;
+                _components.SetDpiEngine(activeEngineKind);
+                var activeEngine = DpiEngineRegistry.Get(activeEngineKind);
                 var arguments = WinwsProfileComposer.Compose(
+                    activeEngineKind,
                     ProfilesForDpi(),
                     _settings.BypassLevel,
                     _settings.GameFilter,
@@ -2719,7 +2803,7 @@ public partial class MainWindow : Window
                     youtubeMobileStrategy: CurrentNetworkCompatibility()?.ServiceRoutes?.GetValueOrDefault("youtube")?.Strategy ?? "primary",
                     discordMobileStrategy: CurrentNetworkCompatibility()?.ServiceRoutes?.GetValueOrDefault("discord")?.Strategy ?? "primary",
                     advisorStrategy: CurrentAdvisorStrategy(),siteRules:_settings.CurrentSiteRules);
-                await LogToUiAsync("info", $"Применение уровня {LevelDisplayName(_settings.BypassLevel)} · {TuningDisplayName(_settings.BypassTuning)}. Сервисы: {string.Join(", ", ActiveProfileNames())}.");
+                await LogToUiAsync("info", $"Движок DPI: {activeEngine.DisplayVersion}. Применение уровня {LevelDisplayName(_settings.BypassLevel)} · {TuningDisplayName(_settings.BypassTuning)}. Сервисы: {string.Join(", ", ActiveProfileNames())}.");
                 if (IsMobileCompatibilityMode())
                     await LogToUiAsync("info", $"Мобильная совместимость активна: широкие игровые TCP/UDP-правила отключены; Discord voice — {DiscordVoiceModeDisplay(CurrentDiscordVoiceMode())}; YouTube — {WinwsProfileComposer.NormalizeYoutubeTransport(CurrentNetworkCompatibility()?.YouTubeTransport).ToUpperInvariant()}.");
                 await LogToUiAsync("info", $"Пользовательские списки: обход — {runtimeLists.BypassCount}, исключения — {runtimeLists.ExclusionCount}.");
@@ -2727,7 +2811,7 @@ public partial class MainWindow : Window
                 await _components.StopAllAsync(cleanupDriver: !_warpBootstrap.IsActive);
                 await _telegramProxy.StopAsync();
                 _components.SetArguments("dpi", arguments);
-                await PostUiAsync(new { type = "log", level = "info", message = "Запуск компонентов обхода…" });
+                await PostUiAsync(new { type = "log", level = "info", message = $"Запуск {activeEngine.DisplayVersion}…" });
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(operationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -2738,7 +2822,7 @@ public partial class MainWindow : Window
                 catch (OperationCanceledException) when (!_lifetime.IsCancellationRequested)
                 {
                     _serviceStatuses["dpi"] = new ServiceStatus("dpi", "YouTube, Discord и Telegram", ServiceState.Error, "Запуск превысил 15 секунд.");
-                    await PostUiAsync(new { type = "log", level = "error", message = "Не удалось запустить winws: превышено время ожидания 15 секунд." });
+                    await PostUiAsync(new { type = "log", level = "error", message = $"Не удалось запустить {activeEngine.DisplayVersion}: превышено время ожидания 15 секунд." });
                 }
                 catch (Exception ex)
                 {
@@ -2844,8 +2928,7 @@ public partial class MainWindow : Window
         finally
         {
             _protectionTransitioning = false;
-            await SendServiceSnapshotAsync();
-            _protectionGate.Release();
+            try { await SendServiceSnapshotAsync(); } finally { _protectionGate.Release(); }
         }
     }
 
@@ -3006,51 +3089,88 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _startupConnectCts;
     private Task? _startupTask;
     private string? _startupConnectionError;
-    private bool _seasonalIcon=true;
+    private bool _startupReady;
+    private bool _startupRequested;
+    private bool _startupHandled;
+
+    internal void RequestWindowsAutoconnect()
+    {
+        _startupRequested=true;
+        if(!_startupReady || _startupHandled || _shutdownStarted)return;
+        _startupHandled=true;
+        if(_settings.StartWithWindows && _settings.StartProtectionOnStartup && !_protectionRequested)
+            _startupTask=StartProtectionOnWindowsStartupAsync();
+    }
+
+    private static bool HasStartupNetwork() => NetworkInterface.GetAllNetworkInterfaces().Any(n =>
+        n.OperationalStatus==OperationalStatus.Up &&
+        n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) &&
+        n.GetIPProperties().GatewayAddresses.Any(g => !g.Address.Equals(IPAddress.Any) && !g.Address.Equals(IPAddress.IPv6Any)));
+
     private async Task StartProtectionOnWindowsStartupAsync()
     {
-        if(_startupConnectCts is not null)return;
-        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(165));_startupConnectCts=deadline;
+        using var request=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(request.Token);
+        deadline.CancelAfter(TimeSpan.FromMinutes(5));
+        _startupConnectCts=request;
+        var id=_settings.StartupConnectionId;
+        var attempted=false;
+        var launched=false;
         try
         {
-            var id=_settings.StartupConnectionId;
-            if(!_settings.SavedConnections.Any(p=>p.Id==id))throw new InvalidOperationException("Выберите профиль автозапуска в настройках");
-            var until=DateTimeOffset.UtcNow.AddSeconds(30);
-            while(!NetworkInterface.GetAllNetworkInterfaces().Any(n=>n.OperationalStatus==OperationalStatus.Up && n.NetworkInterfaceType is not NetworkInterfaceType.Loopback and not NetworkInterfaceType.Tunnel && n.GetIPProperties().GatewayAddresses.Count>0)&&DateTimeOffset.UtcNow<until)await Task.Delay(1000,deadline.Token);
-            for(var attempt=1;attempt<=2;attempt++)
-            {
-                await StartupConnectionPolicy.WaitReadyAsync(()=>!_connectionLaunching&&!_advisorRunning&&!_protectionTransitioning&&!_warpTransitioning,TimeSpan.FromSeconds(15),deadline.Token);
-                using var round=CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);round.CancelAfter(TimeSpan.FromSeconds(60));
-                using var cancel=round.Token.Register(CancelPendingProfileWork);
-                try
+            if(!_settings.SavedConnections.Any(p=>p.Id==id))throw new InvalidOperationException("Выберите профиль автозапуска в настройках.");
+            await LogToUiAsync("info","Автоподключение: ожидаем сеть и готовность приложения.");
+            await StartupConnectionPolicy.ConnectAsync(HasStartupNetwork,
+                ()=>!_connectionLaunching&&!_advisorRunning&&!_protectionTransitioning&&!_warpTransitioning,
+                async (attempt,token)=>
                 {
-                    round.Token.ThrowIfCancellationRequested();
-                    await LogToUiAsync("info",$"Автоподключение: попытка {attempt}/2; подключаем сохранённый профиль.");
-                    await LaunchConnectionAsync(id,round.Token);
-                    round.Token.ThrowIfCancellationRequested();
-                    if(!_protectionRequested)throw new IOException("Профиль не подключён"); _startupConnectionError=null;
+                    if(_settings.StartupConnectionId!=id || !_settings.StartProtectionOnStartup || !_settings.StartWithWindows)
+                    { request.Cancel(); token.ThrowIfCancellationRequested(); }
+                    if(_protectionRequested)return;
+                    attempted=true;
+                    launched=true;
+                    await LogToUiAsync("info",$"Автоподключение: попытка {attempt}/2.");
+                    using var cancel=token.Register(CancelPendingProfileWork);
+                    await LaunchConnectionAsync(id,token);
+                    token.ThrowIfCancellationRequested();
+                    var running=IsProxyOnlyProfile()
+                        ? GetTelegramWebProxyUri() is not null && _proxyManager.IsOwnedPacApplied()
+                        : _components.GetStatuses().Any(status=>status.Id=="dpi" && status.State==ServiceState.Running);
+                    if(!_protectionRequested || _activeConnection?.Id!=id || !running)
+                        throw new IOException("Сохранённый профиль не перешёл в состояние «Подключён».");
+                    _startupConnectionError=null;
                     await LogToUiAsync("ok","Автоподключение: сохранённый профиль подключён.");
-                    return;
-                }
-                catch(Exception ex) when(!deadline.IsCancellationRequested)
+                },
+                async error=>
                 {
-                    await StopProtectionAsync(deadline.Token);
-                    await LogToUiAsync("warn",$"Автоподключение {attempt}/2: {ex.Message}");
-                    if(attempt==2)throw;
-                    await Task.Delay(10000,deadline.Token);
-                }
-            }
+                    await LogToUiAsync("warn","Автоподключение: "+error.Message);
+                    await RestoreAttemptAsync();
+                },TimeSpan.FromSeconds(75),TimeSpan.FromSeconds(8),deadline.Token);
+        }
+        catch(OperationCanceledException) when(request.IsCancellationRequested)
+        {
+            await RestoreAttemptAsync();
         }
         catch(Exception ex)
         {
-            using var restore=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            try{await StopProtectionAsync(restore.Token);}catch(Exception error){await LogToUiAsync("error","Восстановление: "+error.Message);}
-            _startupConnectionError="Не удалось автоматически подключить профиль. Повторите подключение вручную. "+ex.Message;
+            await RestoreAttemptAsync();
+            var reason=deadline.IsCancellationRequested
+                ? launched?"Истекло время подключения.":"Сеть или приложение не готовы."
+                : ex.Message;
+            _startupConnectionError="Не удалось автоматически подключить профиль. "+reason;
             _trayIcon.ShowBalloonTip(6000,"VortexPass",_startupConnectionError,Forms.ToolTipIcon.Warning);
-            await PublishSettingsStatusAsync(); await AppendBackgroundErrorAsync("Автоподключение профиля",ex);
+            await PublishSettingsStatusAsync();
+            await AppendBackgroundErrorAsync("Автоподключение профиля",ex);
         }
         finally{_startupConnectCts=null;await SendServiceSnapshotAsync();}
+
+        async Task RestoreAttemptAsync()
+        {
+            if(!attempted)return;
+            using var restore=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            try{await StopProtectionAsync(restore.Token);attempted=false;}
+            catch(Exception error){await LogToUiAsync("error","Восстановление: "+error.Message);}
+        }
     }
     private async Task<bool> IsCurrentStartupProfileHealthyAsync(CancellationToken cancellationToken)
     {
@@ -3107,7 +3227,7 @@ public partial class MainWindow : Window
                               adapter.GetIPProperties().GatewayAddresses.Any(g=>!g.Address.Equals(IPAddress.Any)&&!g.Address.Equals(IPAddress.IPv6Any)))
             .OrderBy(adapter => adapter.Id, StringComparer.Ordinal)
             .Select(adapter => $"{adapter.Id}:{adapter.GetIPProperties().DnsSuffix}:{string.Join(',', adapter.GetIPProperties().GatewayAddresses.Select(gateway => gateway.Address))}"));
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity + "|warp-client:"+WarpClientVersionKey()+"|warp-preflight-v15:"+WarpTransportPolicy.Selection(_settings.Warp)+":"+_settings.Warp.ProxyPort+"|dns:" + DnsModePolicy.Normalize(_settings.DnsMode) + (_settings.DnsMode == "doh" ? ":" + _settings.SelectedDnsProvider : _settings.DnsMode=="google-udp"?":"+_settings.GoogleDnsAddress:""))));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity + "|warp-client:"+WarpClientVersionKey()+"|warp-preflight-v15:"+WarpTransportPolicy.Selection(_settings.Warp)+":"+_settings.Warp.ProxyPort+"|dns:" + DnsModePolicy.Normalize(_settings.DnsMode) + (_settings.DnsMode is "doh" or "auto" ? ":" + _settings.SelectedDnsProvider : _settings.DnsMode=="google-udp"?":"+_settings.GoogleDnsAddress:""))));
     }
 
     private void NetworkAddressChanged(object? sender, EventArgs e)
@@ -3529,11 +3649,8 @@ public partial class MainWindow : Window
             if (status.Id.Equals("dpi", StringComparison.OrdinalIgnoreCase) &&
                 status.State == ServiceState.Stopped && !status.Planned && _components.IsCurrent(status) && _protectionRequested && !_protectionTransitioning && _advisorTrialSpec is null)
             {
-                _protectionRequested = false;
-                _activeProfiles = new BypassProfileSettings();
-                _protectionStarted = null;
-                await RestoreHostsCoreAsync();
-                await LogToUiAsync("error", "winws неожиданно завершился. Блок VortexPass удалён из hosts, сетевые настройки восстановлены.");
+                await StopProtectionAsync(CancellationToken.None);
+                await LogToUiAsync("error","winws неожиданно завершился. Выполнена остановка профиля.");
                 await SendServiceSnapshotAsync();
             }
         }
@@ -4104,7 +4221,7 @@ public partial class MainWindow : Window
             WorkingDirectory = updaterTemp
         };
         if(_settings.Theme=="light")start.ArgumentList.Add("--light");
-        if(!_seasonalIcon)start.ArgumentList.Add("--standard");
+        start.ArgumentList.Add("--standard");
         start.ArgumentList.Add("--pid");
         start.ArgumentList.Add(Environment.ProcessId.ToString());
         start.ArgumentList.Add("--zip");
@@ -4172,7 +4289,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_applicationLogPath)!);
-            await File.WriteAllTextAsync(_applicationLogPath, $"{DateTimeOffset.Now:O} [INFO] VortexPass started. Сборка roblox-direct-v5-20261030.{Environment.NewLine}", _lifetime.Token);
+            await File.WriteAllTextAsync(_applicationLogPath, $"{DateTimeOffset.Now:O} [INFO] VortexPass started. Сборка windows-winter-20261205.{Environment.NewLine}", _lifetime.Token);
         }
         catch { }
     }
@@ -4208,7 +4325,7 @@ public partial class MainWindow : Window
         else await ShutdownAsync();
     }
 
-    private void RestoreWindow()
+    internal void RestoreWindow()
     {
         ShowInTaskbar = true;
         Show();
@@ -4220,6 +4337,9 @@ public partial class MainWindow : Window
     {
         if (_shutdownStarted) return;
         _shutdownStarted = true;
+        try { _advisorCts?.Cancel(); } catch { }
+        try { _profileApplyCts?.Cancel(); } catch { }
+        _startupConnectCts?.Cancel();
         _warpPreparationCts?.Cancel();
         if(_warpPreparationFinished?.Task is {IsCompleted:false} preparation)
         {try{await preparation.WaitAsync(TimeSpan.FromSeconds(10));}catch(TimeoutException){await AppendApplicationLogLineAsync("[WARN] WARP preparation cancellation still pending during shutdown");}}
@@ -4240,17 +4360,22 @@ public partial class MainWindow : Window
                     ? "[INFO] WARP аварийно отключён перед выходом; обычный маршрут восстановлен."
                     : $"[ERROR] WARP recovery on shutdown: {recovery.Detail}");
             }
-            // Stop both independent winws processes, then remove the owned
+            // Stop both independent DPI processes, then remove the owned
             // WinDivert driver. This is application shutdown, not a WARP toggle.
-            await _warpBootstrap.StopAsync();
-            await _dnsGuard.StopAsync(CancellationToken.None);
-            await _components.StopAllAsync();
-            await _telegramProxy.StopAsync();
-            await RestoreHostsCoreAsync();
-            _proxyManager.RestoreIfOwned();
         }
         finally
         {
+            var failures=await NetworkCleanup.RunAsync(
+                ("WARP",()=>_warpBootstrap.StopAsync()),
+                ("DNS",()=>_dnsGuard.StopAsync(CancellationToken.None)),
+                ("WinDivert",()=>_components.StopAllAsync()),
+                ("Telegram",()=>_telegramProxy.StopAsync()),
+                ("hosts",RestoreHostsCoreAsync),
+                ("Пользовательский прокси",StopUserProxyAsync),
+                ("PAC",()=>{_proxyManager.RestoreIfOwned();return Task.CompletedTask;}));
+            foreach(var failure in failures)
+                try { await AppendApplicationLogLineAsync("[ERROR] "+failure); } catch(IOException) {}
+            App.EmergencyCleanup = null;
             _components.Dispose();
             _telegramProxy.Dispose();
             _warpPac.Dispose();

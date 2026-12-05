@@ -20,7 +20,8 @@ public sealed class AppSettingsStore
     {
         AppSettings settings;
         if (!File.Exists(_settingsPath)){settings=new();settings.Warp.TransportSelection="auto";}
-        else {await using var stream=File.OpenRead(_settingsPath);settings=await JsonSerializer.DeserializeAsync<AppSettings>(stream,cancellationToken:cancellationToken)??new();}
+        else {await using var stream=File.OpenRead(_settingsPath);settings=await JsonSerializer.DeserializeAsync<AppSettings>(stream,cancellationToken:cancellationToken)??throw new JsonException("Пустой объект настроек");}
+        settings.SavedConnections ??= []; settings.Warp ??= new();
         if(settings.StartProtectionOnStartup && !settings.SavedConnections.Any(p=>p.Id==settings.StartupConnectionId)){settings.StartProtectionOnStartup=false;settings.StartupProfileChoiceRequired=true;} WarpTransportPolicy.Normalize(settings);
         return settings;
     }
@@ -30,6 +31,8 @@ public sealed class AppSettingsStore
         await _saveGate.WaitAsync(cancellationToken);
         try
         {
+            var catalogBackup=Path.Combine(DirectoryPath,"settings.before-catalog-v1.json");
+            if(File.Exists(_settingsPath)&&!File.Exists(catalogBackup))File.Copy(_settingsPath,catalogBackup,overwrite:false);
             if(settings.StartProtectionOnStartup && !settings.SavedConnections.Any(p=>p.Id==settings.StartupConnectionId)){settings.StartProtectionOnStartup=false;settings.StartupProfileChoiceRequired=true;} WarpTransportPolicy.Normalize(settings);
             var temporaryPath = _settingsPath + ".tmp";
             await using (var stream = File.Create(temporaryPath))

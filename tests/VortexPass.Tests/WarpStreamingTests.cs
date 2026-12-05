@@ -10,9 +10,11 @@ internal static class WarpStreamingTests
     public static async Task Run()
     {
         await HalfClose();await StopAndLimit();await StableDns();await DownloadLimits();await RestrictedCdn();
-        var settings=new AppSettings();var variant=new WarpTransportVariant("masque","h2-only","split");
+        var settings=new AppSettings();var variant=new WarpTransportVariant("masque","h3-only","strong");
         var key=WarpPreflight.CacheKey(settings,"fixture");settings.Warp.VerifiedVariants=[new(key.Replace("|checks:15","|checks:14"),variant,DateTimeOffset.UtcNow,"QUIC/UDP")];
-        Check(WarpPreflight.Candidates(settings,"fixture")[0]==variant,"v14 working transport hint was discarded");
+        Check(WarpPreflight.Candidates(settings,"fixture")[0]==variant,"Compatible cached transport was discarded");
+        var stale = new WarpTransportVariant("wireguard","h3-with-h2-fallback","none");
+        Check(!WarpPreflight.Candidates(settings.Warp, stale).Contains(stale), "Incompatible cached transport was retried");
         var storeDirectory=Path.Combine(Path.GetTempPath(),"vortex-v15-"+Guid.NewGuid().ToString("N"));
         try{var store=new AppSettingsStore(storeDirectory);await store.SaveAsync(settings);var restored=await store.LoadAsync();Check(WarpPreflight.Candidates(restored,"fixture")[0]==variant,"Confirmed route lost on restart");}
         finally{if(Directory.Exists(storeDirectory))Directory.Delete(storeDirectory,true);}

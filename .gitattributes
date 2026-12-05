@@ -1,2 +1,4 @@
 # Component hashes are byte-exact. Never rewrite their line endings during checkout.
 components/zapret/files/*.txt -text
+components/zapret/lua/*.lua text eol=lf
+components/local-ai/LLAMA-LICENSE.txt -text

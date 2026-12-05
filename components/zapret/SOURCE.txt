@@ -1,5 +1,12 @@
 VortexPass network component source
 
+Primary DPI engine: zapret2 / winws2
+Version: winws2 v1.0.4 (NFQWS2_COMPAT_VER 6)
+Commit: 2c21faa80e1acb71ddceb8b49176f266b7d33f05
+Repository: https://github.com/bol-van/zapret2
+License: MIT
+
+Service lists, hosts and legacy v1 fallback (winws.exe):
 Flowseal/zapret-discord-youtube
 Release: 1.10.3
 Commit: 865da4f4c3659523bf79bc6edf0446e7d7969614
@@ -7,7 +14,7 @@ Official release ZIP SHA-256: 244314ae1c24538a0d751601da8e0c925c843371eec4456eb1
 Repository: https://github.com/Flowseal/zapret-discord-youtube
 License: MIT (see FLOWSEAL-LICENSE.txt)
 
-VortexPass invokes winws.exe directly. No batch or command scripts are included or executed.
+VortexPass invokes winws2.exe directly with Lua scripts in bin/lua/ (zapret-lib.lua, zapret-antidpi.lua, zapret-auto.lua, zapret-obfs.lua, zapret-pcap.lua, blobs.lua). No batch or command scripts are included or executed. Legacy winws.exe remains only as an optional fallback for unmigrated v1 profiles when present.
 The VortexPass-maintained files/list-warp.txt is a narrow allowlist used only while the official Cloudflare WARP client is connecting or connected.
 The release binaries match the previously pinned hashes. Service-scoped lists are maintained by VortexPass; the verified Flowseal hosts candidate asset retains its original hash/source commit 61d7596. Upstream global GameFilter/IPSet lists are not enabled automatically.
 

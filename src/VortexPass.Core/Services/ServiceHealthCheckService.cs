@@ -273,13 +273,18 @@ public sealed class ServiceHealthCheckService
             voice = voiceCheck.Detail;
             voiceLatencyMs = voiceCheck.LatencyMs;
         }
+        string? discordClient = null, discordUpdate = null;
         if (id == "discord")
         {
             var auxiliary = await Task.WhenAll(
                 CheckGatewayEndpointAsync(cancellationToken),
-                CheckCdnEndpointAsync(cancellationToken));
+                CheckCdnEndpointAsync(cancellationToken),
+                CheckDiscordDownloadAsync("https://discord.com/app", cancellationToken),
+                CheckDiscordDownloadAsync("https://discord.com/api/download?platform=win", cancellationToken));
             gateway = auxiliary[0];
             cdn = auxiliary[1];
+            discordClient = auxiliary[2];
+            discordUpdate = auxiliary[3];
         }
         if (id == "telegram" && appSelected)
         {
@@ -412,6 +417,15 @@ public sealed class ServiceHealthCheckService
                         ? "Работает через Secure DNS; системный DNS Windows недоступен"
                         : "Работает";
                 var successStages = new ServiceProbeStages(dns, tcp, tls, http, voice, gateway, cdn);
+                if (id == "discord")
+                {
+                    var groups = new[] { ("dns", dns), ("tls", tls), ("client", discordClient), ("update", discordUpdate),
+                        ("gateway", gateway), ("images", cdn), ("voice", "Требуется звонок") }
+                        .Select(g => new ServiceRouteGroup(g.Item1, g.Item2?.StartsWith("OK", StringComparison.Ordinal) == true ? "confirmed" : "unconfirmed", g.Item2 ?? "Нет результата")).ToArray();
+                    var confirmed = !secureDnsFallback && groups.Where(g => g.Id != "voice").All(g => g.State == "confirmed");
+                    return new(id, ServiceHealthState.Partial, string.Join("; ", groups.Select(g => $"{g.Id}: {g.Detail}")), transportLatencyMs,
+                        successStages, ContentConfirmed: confirmed, Groups: groups, SystemDnsReady: !secureDnsFallback);
+                }
                 if (discordAuxiliaryFailed)
                     return new(id, ServiceHealthState.HttpUnavailable, detail, null, successStages);
                 var latencyToReport = (id == "discord" && voiceLatencyMs.HasValue) ? voiceLatencyMs : transportLatencyMs;
@@ -666,14 +680,32 @@ public sealed class ServiceHealthCheckService
         }
     }
 
+    private static async Task<string> CheckDiscordDownloadAsync(string url, CancellationToken token)
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+            if (!response.IsSuccessStatusCode) return $"HTTP {(int)response.StatusCode}";
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            var prefix = new byte[2];
+            await stream.ReadExactlyAsync(prefix, timeout.Token);
+            var valid = url.EndsWith("/app") ? response.Content.Headers.ContentType?.MediaType == "text/html" :
+                prefix[0] == 'M' && prefix[1] == 'Z';
+            return valid ? "OK: содержимое доступно" : "Неожиданный формат ответа";
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is IOException or HttpRequestException or OperationCanceledException)
+        { return ShortError(ex); }
+    }
+
     private static async Task<string> CheckCdnEndpointAsync(CancellationToken cancellationToken)
     {
         var endpoints = new[]
         {
             ("cdn", "https://cdn.discordapp.com/embed/avatars/0.png"),
-            ("media", "https://media.discordapp.net/embed/avatars/0.png?size=64"),
-            ("proxy-1", "https://images-ext-1.discordapp.net/"),
-            ("proxy-2", "https://images-ext-2.discordapp.net/")
+            ("media", "https://media.discordapp.net/embed/avatars/0.png?size=64")
         };
         var checks = await Task.WhenAll(endpoints.Select(endpoint =>
             CheckDiscordAssetEndpointAsync(endpoint.Item1, endpoint.Item2, cancellationToken)));
@@ -700,7 +732,7 @@ public sealed class ServiceHealthCheckService
                 await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
                 received = await stream.ReadAsync(new byte[256], cancellationToken);
             }
-            var success = (int)response.StatusCode < 500 && received > 0;
+            var success = response.IsSuccessStatusCode && received > 0 && response.Content.Headers.ContentType?.MediaType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true;
             return new EndpointCheck(success, $"{name}=HTTP {(int)response.StatusCode}, {received} B");
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)

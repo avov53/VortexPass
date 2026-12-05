@@ -33,9 +33,11 @@ internal static class SelectiveWarpTests
     public static async Task Run()
     {
         var automatic=WarpPreflight.Candidates(new WarpSettings());
-        Check(automatic.Count==3&&automatic[0].Masque=="h2-only"&&automatic[0].Bootstrap=="none"&&automatic[1].Bootstrap=="strong","Requested HTTP/2 then scoped strong WARP trial are missing");
+        Check(automatic.Count==3 && automatic.All(WarpPreflight.SupportsLocalProxy) &&
+            automatic[0] == new WarpTransportVariant("masque", "h3-only", "none") && automatic[1].Bootstrap=="strong",
+            "Local proxy must use MASQUE HTTP/3 and try the unmodified route first");
         var strong=WinwsProfileComposer.ComposeWarpBootstrap("strong");
-        Check(strong.Contains("162.159.198.2")&&strong.Contains("2606:4700:103::2")&&strong.Contains("--filter-l7=quic,unknown")&&strong.Contains("--dpi-desync-cutoff=n8"),"Observed consumer QUIC endpoint is not protected");
+        Check(strong.Contains("162.159.198.2")&&strong.Contains("2606:4700:103::2")&&strong.Contains("--filter-l7=quic,unknown")&&strong.Contains("--out-range=-n8"),"Observed consumer QUIC endpoint is not protected");
         Check(strong.Split(" --new ").Where(s=>s.Contains("--filter-udp=")).All(s=>s.Contains("--ipset-ip=")),"Strong WARP rule intercepts unrelated game UDP");
         Check(!strong.Contains("12000-65000")&&!strong.Contains("--hostlist-auto"),"Strong bootstrap expanded outside WARP");
         Check(DefaultDomainLists.CreateExclusions().Contains("consumer-masque-proxy.cloudflareclient.com"),"Main protection may interfere with the separate WARP bootstrap");
@@ -53,12 +55,13 @@ internal static class SelectiveWarpTests
         Check(!WarpService.ShouldStopConnectionAttempt(WarpConnectionState.Connecting,"Reason: Failed to perform happy eyeballs",true,TimeSpan.FromSeconds(6)),"Stale reason interrupted ongoing connection");
         Check(WarpService.ShouldStopConnectionAttempt(WarpConnectionState.Disconnected,"Reason: Failed to perform happy eyeballs",true,TimeSpan.FromSeconds(6)),"Current failure was ignored");
         Check(WarpPreflight.Candidates(new WarpSettings(),automatic[0]).Count==3,"Cached transport was duplicated");
-        Check(WarpPreflight.Candidates(new WarpSettings{TransportSelection="wireguard"},automatic[0]).Single().Protocol=="wireguard","Explicit transport was replaced");
+        Check(WarpPreflight.Candidates(new WarpSettings{TransportSelection="wireguard"},automatic[0]).Count==0 &&
+            WarpPreflight.Candidates(new WarpSettings{TransportSelection="masque-h2"}).Count==0, "Incompatible transport entered local proxy search");
         var attempts=0;
         var confirmed=await WarpPreflight.RunAsync(automatic,(v,i,t)=>{attempts++;return Task.FromResult(i==2);},default);
         Check(attempts==2&&confirmed==automatic[1],"Preflight ignored content confirmation");
         var deniedAll=false;
-        try{await WarpPreflight.RunAsync(automatic,(v,i,t)=>Task.FromResult(false),default);}catch(IOException){deniedAll=true;}
+        try{await WarpPreflight.RunAsync(automatic,(v,i,t)=>Task.FromResult(false),default);}catch(WarpProxyUnavailableException){deniedAll=true;}
         Check(deniedAll,"All failed WARP variants became success");
         var timed=false;var watch=System.Diagnostics.Stopwatch.StartNew();
         try{await WarpPreflight.RunAsync(automatic,async(v,i,t)=>{await Task.Delay(10000,t);return true;},default,TimeSpan.FromMilliseconds(70),TimeSpan.FromMilliseconds(30));}catch(IOException){timed=true;}
@@ -77,6 +80,12 @@ internal static class SelectiveWarpTests
         try{await new LocalStrategyAdvisor(gateModel).RunAsync(new("medium","test","net","standard",["youtube","telegram"],TelegramWebRoute:"warpProxy"),_=>throw new IOException("WARP preflight failed"),_=>{},[],default);}
         catch(IOException){gateFailed=true;}
         Check(gateFailed&&gateModel.Calls==0,"Model ran after failed WARP setup");
+        var unavailable = new AdvisorServiceEvidence("telegram", "warpUnavailable", false, "Local proxy offline", null, null, 0);
+        var retained = LocalStrategyAdvisor.AggregateEvidence("telegram", [unavailable, unavailable, unavailable]);
+        var direct = new AdvisorServiceEvidence("youtube", "healthy", true, "Content confirmed", 20, 1, 3);
+        var partialRun = LocalStrategyAdvisor.Rate(new(), "test", [direct, retained]);
+        Check(retained == unavailable && partialRun.Confirmed == 1 && partialRun.Total == 2 && !partialRun.FullyConfirmed,
+            "Unavailable WARP erased independent results or was counted as measured");
         var bundleRoot=Path.Combine(Path.GetTempPath(),"vortexpass-warp-bundle-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(bundleRoot,"warp-installer"));
         var bundleFile=Path.Combine(bundleRoot,"warp-installer",WarpInstallerBundle.FileName);
@@ -102,7 +111,7 @@ internal static class SelectiveWarpTests
         {
             var alternate=WinwsProfileComposer.ComposeWarpBootstrap(tcp);
             Check(alternate[alternate.IndexOf(" --new ",StringComparison.Ordinal)..]==defaultBootstrap[defaultBootstrap.IndexOf(" --new ",StringComparison.Ordinal)..],"Registration alternative changed UDP rules");
-            Check(alternate.Contains("--hostlist=files\\list-warp.txt")&&alternate.Contains("--dpi-desync-cutoff=n3"),"Registration alternative widened TCP scope");
+            Check(alternate.Contains("--hostlist=files\\list-warp.txt")&&alternate.Contains("--out-range=-n3"),"Registration alternative widened TCP scope");
         }
         Check(WarpService.IsOfficialInstallerUri(new Uri("https://downloads.cloudflareclient.com/v1/download/windows/ga")),"Official installer redirect rejected");
         Check(WarpService.IsOfficialInstallerUri(new Uri("https://downloads.cloudflareclient.com/v1/download/windows/version/2026.8.2115.0")),"Versioned installer redirect rejected");
@@ -129,7 +138,7 @@ internal static class SelectiveWarpTests
         var profile=new SavedConnectionProfile{Id=Guid.NewGuid().ToString(),Name="Web",Services=["telegramweb"],TelegramWebRoute="warpProxy"};
         var exported=ProfileTransferService.Export(profile);
         Check(ProfileTransferService.Parse(exported).TelegramWebRoute=="warpProxy","Route lost in exchange v5");
-        Check(ProfileTransferService.Parse(exported.Replace("\"version\": 5","\"version\": 4")).TelegramWebRoute=="direct","Legacy route unexpectedly enabled WARP");
+        Check(ProfileTransferService.Parse(exported.Replace("\"version\": 6","\"version\": 4")).TelegramWebRoute=="direct","Legacy route unexpectedly enabled WARP");
         var key=DraftRecommendationPolicy.Composition(profile);profile.TelegramWebRoute="direct";
         Check(key!=DraftRecommendationPolicy.Composition(profile),"Route change reused proof");
         Check(WarpService.IsManagedRegistration("Account type: Team")&&!WarpService.IsManagedRegistration("Account type: Free"),"Consumer/managed ownership check invalid");

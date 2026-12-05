@@ -22,7 +22,7 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        using var window=new UpdateWindow(args.Contains("--light"),!args.Contains("--standard"));
+        using var window=new UpdateWindow(args.Contains("--light"));
         if(args.Length>=2&&args[0]=="--render-preview")
         {window.Stage("Проверяем комплект обновления…\nНастройки и подключения остаются без изменений.");await window.SavePreview(Path.GetFullPath(args[1]));return 0;}
         Arguments? input = null;
@@ -168,6 +168,17 @@ internal static class Program
             {
                 using var stream = File.Open(destination, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             });
+        }
+        var targetLua = Path.Combine(target, "bin", "lua");
+        if (Directory.Exists(targetLua))
+        {
+            foreach (var existingLua in Directory.GetFiles(targetLua, "*", SearchOption.AllDirectories))
+            {
+                Retry($"проверка доступа к {existingLua}", () =>
+                {
+                    using var stream = File.Open(existingLua, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                });
+            }
         }
         Log("Preflight write access check completed.");
     }

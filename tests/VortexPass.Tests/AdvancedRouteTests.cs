@@ -44,7 +44,7 @@ internal static class AdvancedRouteTests
         var rule=new SiteRule{Name="Media",Domain="media.youtube.com",Protocol="tcp",Ports="443,8443"};
         var parsed=SiteRulePolicy.Validate([rule]);var command=WinwsProfileComposer.Compose(new(){YouTube=true},"medium",new(),null,null,siteRules:parsed);
         Check(command.IndexOf("--hostlist-domains=media.youtube.com",StringComparison.Ordinal)<command.IndexOf("--hostlist=files\\list-youtube.txt",StringComparison.Ordinal),"Site rules lose priority");
-        Check(command.Contains("--wf-tcp=80,443,8443"),"Rule port not captured");
+        Check(command.Contains("--wf-tcp-out=80,443,8443")&&command.Contains("--wf-tcp-in=80,443,8443"),"Rule port not captured");
         var just80=WinwsProfileComposer.Compose(new(){Custom=true},"medium",new(),null,null,siteRules:[rule with{Ports="80",Protocol="auto"}]);
         Check(!just80.Contains("--filter-udp=443 --hostlist-domains=media.youtube.com"),"Port 443 leaked into port 80 rule");
         void Reject(SiteRule input){try{SiteRulePolicy.Validate([input]);}catch(ArgumentException){return;}catch(FormatException){return;}throw new Exception("Unsafe rule accepted");}

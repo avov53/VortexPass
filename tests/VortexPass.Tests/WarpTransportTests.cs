@@ -15,11 +15,11 @@ internal static class WarpTransportTests
         Check(loaded.Warp.TransportSelection=="auto"&&loaded.Warp.LegacyTransportBackup?.AutomaticTransport==false,"Actual legacy conflict did not migrate to Auto with backup");
         Check(loaded.PendingConnectionWarpRestore!.Settings.TransportSelection=="auto","Pending restore reintroduces hidden manual mode");
         var candidates=WarpPreflight.Candidates(loaded,"fixture-client");
-        Check(candidates.Count==3&&candidates[0]==new WarpTransportVariant("masque","h2-only","none"),"Loaded settings do not reach production HTTP/2 candidate factory");
+        Check(candidates.Count==3 && candidates[0]==new WarpTransportVariant("masque","h3-only","none"),"Loaded settings do not reach production local proxy candidate factory");
         await store.SaveAsync(loaded);var restarted=await store.LoadAsync();
         Check(restarted.Warp.TransportSelection=="auto"&&restarted.Warp.LegacyTransportBackup==loaded.Warp.LegacyTransportBackup&&restarted.DnsMode=="doh","Migration was repeated or changed DNS on restart");
         foreach(var item in new[]{("masque","h2-only","masque-h2"),("masque","h3-only","masque-h3"),("masque","h3-with-h2-fallback","masque-h3-fallback"),("wireguard","h3-only","wireguard")})
-        {var settings=new WarpSettings{ProtocolPreference=item.Item1,AutomaticTransport=false,MasquePreference=item.Item2};WarpTransportPolicy.Migrate(settings);Check(settings.TransportSelection==item.Item3&&WarpPreflight.Candidates(settings).Count==1,"Manual transport lost in migration");}
+        {var settings=new WarpSettings{ProtocolPreference=item.Item1,AutomaticTransport=false,MasquePreference=item.Item2};WarpTransportPolicy.Migrate(settings);Check(settings.TransportSelection==item.Item3&&WarpTransportPolicy.Resolve(settings).Protocol == item.Item1 && WarpTransportPolicy.Resolve(settings).Masque == (item.Item1=="wireguard"?"h3-with-h2-fallback":item.Item2),"Manual transport lost in migration");}
         var invalid=new WarpSettings{TransportSelection="broken"};Check(WarpTransportPolicy.Migrate(invalid) is not null&&invalid.TransportSelection=="auto","Invalid selection was not diagnosed and normalized");
         var updated=new WarpSettings{TransportSelection="masque-h3"};
         using(var message=JsonDocument.Parse("{\"protocol\":\"auto\",\"masque\":\"h3-only\"}"))WarpTransportPolicy.ApplyMessage(updated,message.RootElement);

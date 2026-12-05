@@ -13,7 +13,7 @@ public sealed class AppSettings
     public DateTimeOffset? LastSuccessfulStrategyUtc { get; set; }
     public string LastSuccessfulNetworkKey { get; set; } = string.Empty;
     public string SelectedDnsProvider { get; set; } = "auto";
-    public string DnsMode { get; set; } = "google-udp";
+    public string DnsMode { get; set; } = "auto";
     public bool NetworkDiagnosticDetails {get;set;}
     public string GoogleDnsAddress { get; set; } = "auto";
     public bool MinimizeToTray { get; set; } = true;
@@ -320,7 +320,7 @@ one.one.one.one
 """;
 
     public static List<string> CreateExclusions() => Exclusions
-        .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToList();
 

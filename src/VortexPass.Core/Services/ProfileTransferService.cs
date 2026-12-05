@@ -10,8 +10,8 @@ public static class ProfileTransferService
     public const string Prefix = "vortexpass-profile:";
     public static string Export(SavedConnectionProfile p) => JsonSerializer.Serialize(new
     {
-        format = "vortexpass-profile", version = 5, id = p.Id, name = p.Name, services = p.Services.Select(s=>s=="gamefilter"?"games":s),
-        games = p.Games.Select(g=>g switch { "roblox"=>"Roblox", "phasmophobia"=>"Phasmophobia", "deadbydaylight"=>"Dead by Daylight", _=>g }), domains = p.Domains, siteRules = p.SiteRules,
+        format = "vortexpass-profile", version = 6, engineVersion = p.EngineVersion, id = p.Id, name = p.Name, services = p.Services.Select(s=>s=="gamefilter"?"games":s),
+        games = p.Games.Select(g=>g switch { "roblox"=>"Roblox", "phasmophobia"=>"Phasmophobia", "deadbydaylight"=>"Dead by Daylight", _=>g }), domains = p.Domains, siteRules = p.SiteRules.Select(r=>r with {StrategyId=p.Strategy?.SiteStrategies?.GetValueOrDefault(r.Id)??r.StrategyId}),
         level = Array.IndexOf(AdvisorStrategyPolicy.Levels, p.Level) + 1, tuning = p.Tuning,
         telegramWebRoute = p.TelegramWebRoute, robloxAssetsMode = p.RobloxAssetsMode, provider = p.Provider, updatedAt = p.UpdatedAt
     }, new JsonSerializerOptions { WriteIndented = true });
@@ -39,9 +39,9 @@ public static class ProfileTransferService
                     throw new ArgumentException("Профиль содержит неверный список настроек.");
                 return value.EnumerateArray().Select(v=>v.GetString()!).ToList();
             }
-            string[] allowed = ["format","version","id","name","services","games","domains","siteRules","level","tuning","provider","updatedAt","robloxAssetsMode","telegramWebRoute"];
+            string[] allowed = ["format","version","engineVersion","id","name","services","games","domains","siteRules","level","tuning","provider","updatedAt","robloxAssetsMode","telegramWebRoute"];
             if (root.EnumerateObject().Any(p => !allowed.Contains(p.Name))) throw new ArgumentException("Профиль содержит неподдерживаемые поля. Команды и сетевой кэш не импортируются.");
-            if (root.GetProperty("format").GetString() != "vortexpass-profile" || root.GetProperty("version").GetInt32() is not (1 or 2 or 3 or 4 or 5))
+            if (root.GetProperty("format").GetString() != "vortexpass-profile" || root.GetProperty("version").GetInt32() is not (1 or 2 or 3 or 4 or 5 or 6))
                 throw new ArgumentException("Неизвестный формат профиля VortexPass.");
             var siteRules=root.TryGetProperty("siteRules",out var rules)
                 ? rules.Deserialize<List<SiteRule>>(new JsonSerializerOptions {PropertyNameCaseInsensitive=true}) ?? [] : [];
@@ -56,7 +56,8 @@ public static class ProfileTransferService
                 TelegramWebRoute=root.GetProperty("version").GetInt32()>=5&&root.TryGetProperty("telegramWebRoute",out var webRoute)?webRoute.GetString()??"direct":"direct",
                 Tuning=root.TryGetProperty("tuning",out var tuning) ? tuning.GetInt32() : 0,
                 Provider=root.TryGetProperty("provider",out var provider) ? provider.GetString() ?? "" : "",
-                FollowNetworkMode=false, RouteNeedsCheck=true,SiteRules=siteRules };
+                FollowNetworkMode=false, RouteNeedsCheck=true, SiteRules=siteRules,
+                EngineVersion=(int)DpiEngineRegistry.DefaultKind };
             if (!string.IsNullOrWhiteSpace(profile.Provider)) profile.Provider=AdvisorStrategyPolicy.NormalizeProvider(profile.Provider);
             return SavedConnectionProfilePolicy.Validate(profile);
         }

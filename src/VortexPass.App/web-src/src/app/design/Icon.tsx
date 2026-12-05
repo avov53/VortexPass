@@ -1,4 +1,4 @@
-export type IconName = 'home'|'space'|'clock'|'globe'|'more'|'settings'|'search'|'edit'|'folder'|'panel'|'chevron'|'check'|'arrow'|'sun'|'phone'|'shield'|'bell'|'game'|'video'|'message'|'send'|'close';
+export type IconName = 'home'|'space'|'clock'|'globe'|'more'|'settings'|'search'|'edit'|'folder'|'panel'|'chevron'|'check'|'arrow'|'sun'|'phone'|'shield'|'bell'|'game'|'video'|'message'|'send'|'close'|'import'|'plus';
 const paths: Record<IconName, React.ReactNode> = {
   home:<><path d="m3 10 9-7 9 7"/><path d="M5 9v12h5v-7h4v7h5V9"/></>,
   space:<><rect x="5" y="7" width="13" height="15" rx="3" transform="rotate(-8 5 7)"/><path d="M9 7V5a3 3 0 0 1 3-3h6a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3"/></>,
@@ -19,6 +19,8 @@ const paths: Record<IconName, React.ReactNode> = {
   video:<><rect x="2" y="5" width="20" height="14" rx="4"/><path d="m10 9 5 3-5 3Z"/></>,
   message:<path d="M21 11a8 8 0 0 1-8 8H7l-4 3V7a5 5 0 0 1 5-5h5a8 8 0 0 1 8 9Z"/>,
   send:<><path d="m2 11 20-8-6 19-5-7-9-4Z"/><path d="m11 15 11-12"/></>,
+  import:<><path d="M12 3v12m-4-4 4 4 4-4"/><path d="M5 15v5h14v-5"/></>,
+  plus:<path d="M12 5v14M5 12h14"/>,
   close:<path d="m6 6 12 12M6 18 18 6"/>
 };
-export function Icon({name,size=20}:{name:IconName;size?:number}) { return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>; }
+export function Icon({name,size=20}:{name:IconName;size?:number}) { return <svg data-icon={name} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>; }

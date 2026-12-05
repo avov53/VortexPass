@@ -64,3 +64,11 @@ design/assets/reference/
 # Compiled Telegram runtime and generated MSI transform stay in release assets.
 components/zapret/TgWsProxyHeadless/
 components/warp-installer/*.mst
+
+# Private rollback snapshot for catalog experiments.
+**/settings.before-catalog*.json
+
+# Separate Android APK output; contains no Windows release files.
+/distandroid/
+
+**/user-proxy.settings.json*

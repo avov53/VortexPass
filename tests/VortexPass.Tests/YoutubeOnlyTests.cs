@@ -26,15 +26,15 @@ internal static class YoutubeOnlyTests
         {var rejected=false;try{WinwsProfileComposer.ComposeYoutubeOnly(command,baseline,unsafeSpec);}catch(ArgumentException){rejected=true;}Check(rejected,"Global/service change accepted by YouTube scope");}
         var outsideRejected=false;try{YoutubeOnlyPolicy.AssertIsolated(command,command+" --filter-tcp=9999");}catch(InvalidOperationException){outsideRejected=true;}Check(outsideRejected,"Isolation assertion failed open");
         var tlsCommand=WinwsProfileComposer.ComposeYoutubeOnly(command,baseline,baseline with{YouTube="youtube-tls"});
-        var tlsRules=tlsCommand.Split(" --new").Where(WinwsProfileComposer.IsYoutubeRule).Where(r=>r.Contains("--filter-tcp="));
-        Check(tlsRules.All(r=>r.Contains("--dpi-desync=fake,multidisorder")&&!r.Contains("--dpi-desync-split-seqovl=")&&r.Contains("--dpi-desync-cutoff=n3")),"YouTube TLS candidate inherited failing overlap or unbounded processing");
+        var tlsRules=tlsCommand.Split(" --new").Where(WinwsProfileComposer.IsYoutubeRule).Where(r=>r.Contains("--filter-tcp=443"));
+        Check(tlsRules.All(r=>r.Contains("--lua-desync=fake:")&&r.Contains("--lua-desync=multidisorder:")&&!r.Contains("seqovl=")&&r.Contains("--out-range=-n3")),"YouTube TLS candidate inherited failing overlap or unbounded processing");
         var hostfake=baseline with{YouTube="flowseal-alt9"};
         var hostfakeCommand=WinwsProfileComposer.ComposeYoutubeOnly(command,baseline,hostfake);
         var segment=WinwsProfileComposer.ComposeYoutubeOnly(hostfakeCommand,hostfake,hostfake with{YouTube="youtube-segment"});
         Check(YoutubeOnlyPolicy.Outside(hostfakeCommand)==YoutubeOnlyPolicy.Outside(segment),"Segment-only repair changed Discord, WARP or other services");
-        Check(segment.Split(" --new").Where(WinwsProfileComposer.IsYoutubeRule).Where(r=>r.Contains("--filter-tcp=")).All(r=>r.Contains("--dpi-desync=multisplit")&&r.Contains("--dpi-desync-split-pos=1,midsld")&&!r.Contains("fake")&&!r.Contains("seqovl")&&!r.Contains("--ip-id=")&&r.Contains("--dpi-desync-cutoff=n3")),"Segment candidate retained fake TLS, host replacement or overlap from BAD_MAC profile");
+        Check(segment.Split(" --new").Where(WinwsProfileComposer.IsYoutubeRule).Where(r=>r.Contains("--filter-tcp=443")).All(r=>r.Contains("--lua-desync=multisplit:pos=1,midsld")&&!r.Contains("fake")&&!r.Contains("seqovl")&&!r.Contains("ip_id=")&&r.Contains("--out-range=-n3")),"Segment candidate retained fake TLS, host replacement or overlap from BAD_MAC profile");
         var wrongService=false;try{AdvisorStrategyPolicy.Validate(baseline with{Discord="youtube-tls"},"medium");}catch(ArgumentException){wrongService=true;}Check(wrongService,"YouTube-specific TLS strategy accepted for Discord");
-        Check(new AppSettings().DnsMode=="google-udp"&&JsonSerializer.Deserialize<AppSettings>("{}")!.DnsMode=="google-udp"&&JsonSerializer.Deserialize<AppSettings>("{\"DnsMode\":\"doh\"}")!.DnsMode=="doh","DNS default overwrites an explicit saved choice");
+        Check(new AppSettings().DnsMode=="auto"&&JsonSerializer.Deserialize<AppSettings>("{}")!.DnsMode=="auto"&&JsonSerializer.Deserialize<AppSettings>("{\"DnsMode\":\"doh\"}")!.DnsMode=="doh","DNS default overwrites an explicit saved choice");
         var attempts=new List<string>();
         var results=await YoutubeOnlySearch.RunAsync(baseline,(s,t)=>{attempts.Add(s.YouTube);return Task.FromResult(Result(s.YouTube=="youtube-tls",s.YouTube=="youtube-tls"));},(_,_)=>{},default,configurationKey:s=>WinwsProfileComposer.ComposeYoutubeOnly(command,baseline,s));
         Check(attempts.Count==10&&attempts[1]=="youtube-segment"&&results[0].Strategy.YouTube=="youtube-tls"&&results[0].PageConfirmed&&results[0].MediaConfirmed,"Search did not confirm the isolated working candidate three times");

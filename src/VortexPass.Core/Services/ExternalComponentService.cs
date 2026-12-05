@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Collections.Concurrent;
 using VortexPass.Core.Models;
@@ -12,6 +13,7 @@ public sealed class ExternalComponentService : IDisposable
     private static readonly ConcurrentDictionary<string, VerifiedFile> VerificationCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _baseDirectory;
     private readonly WinDivertDriverService _winDivertDriver;
+    private readonly DpiProcessGuard _processGuard = new();
     private readonly ConcurrentDictionary<string, Process> _processes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ComponentLifecycle _lifecycle = new();
     private readonly SemaphoreSlim _operations = new(1,1);
@@ -22,6 +24,9 @@ public sealed class ExternalComponentService : IDisposable
         _baseDirectory = baseDirectory;
         _winDivertDriver = new WinDivertDriverService(baseDirectory);
     }
+
+    public EngineKind ActiveDpiEngine { get; private set; } = DpiEngineRegistry.DefaultKind;
+    public void SetDpiEngine(EngineKind kind) => ActiveDpiEngine = kind;
 
     public event EventHandler<ServiceStatus>? StatusChanged;
     public event EventHandler<string>? DiagnosticReceived;
@@ -129,10 +134,14 @@ public sealed class ExternalComponentService : IDisposable
             PublishDiagnostic($"[{component.DisplayName}] SHA-256 OK{(verified ? " (кэш)" : string.Empty)}: {required.Path}");
         }
 
-        var executable = Path.Combine(_baseDirectory, component.Executable);
+        var dpiEngine = string.Equals(component.Id, "dpi", StringComparison.OrdinalIgnoreCase)
+            ? DpiEngineRegistry.ResolveForProfile((int)ActiveDpiEngine, _baseDirectory, allowV1Fallback: true)
+            : null;
+        var resolvedExecutableRelPath = dpiEngine?.ExecutableRelativePath ?? component.Executable;
+        var executable = Path.Combine(_baseDirectory, resolvedExecutableRelPath);
         if (!File.Exists(executable))
         {
-            PublishError(component, generation, $"Не найден исполняемый файл: {component.Executable}");
+            PublishError(component, generation, $"Не найден исполняемый файл: {resolvedExecutableRelPath}");
             return;
         }
         if (string.IsNullOrWhiteSpace(component.Arguments))
@@ -141,43 +150,71 @@ public sealed class ExternalComponentService : IDisposable
             return;
         }
 
+        if (dpiEngine is not null)
+        {
+            var detectedCommandEngine = DpiEngineRegistry.DetectEngine(component.Arguments);
+            if (detectedCommandEngine != dpiEngine.Kind)
+            {
+                PublishError(component, generation,
+                    $"Несовместимость аргументов: движок '{dpiEngine.DisplayVersion}' не принимает флаги от '{DpiEngineRegistry.Get(detectedCommandEngine).DisplayVersion}'.");
+                return;
+            }
+            var validation = dpiEngine.ValidateCommand(component.Arguments, Path.GetDirectoryName(executable), checkFilesExist: true);
+            if (!validation.IsValid)
+            {
+                PublishError(component, generation, validation.Error ?? "Команда запуска DPI не прошла проверку.");
+                return;
+            }
+        }
+
         Process? launched=null;
         try
         {
             var diagnostics = new ConcurrentQueue<string>();
+            var startInfo = new ProcessStartInfo(executable, component.Arguments)
+            {
+                WorkingDirectory = Path.GetDirectoryName(executable)!,
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            startInfo.Environment["LC_ALL"] = "C.UTF-8";
+            startInfo.Environment["LANG"] = "C.UTF-8";
+
             var process = launched=new Process
             {
-                StartInfo = new ProcessStartInfo(executable, component.Arguments)
-                {
-                    WorkingDirectory = Path.GetDirectoryName(executable)!,
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                }
+                StartInfo = startInfo
             };
             void Capture(string? line)
             {
                 if (string.IsNullOrWhiteSpace(line)) return;
                 var clean = line.Trim();
                 diagnostics.Enqueue(clean);
-                while (diagnostics.Count > 6) diagnostics.TryDequeue(out _);
-                PublishDiagnostic($"[{component.DisplayName}] winws: {clean}");
+                while (diagnostics.Count > 20) diagnostics.TryDequeue(out _);
+                PublishDiagnostic($"[{component.DisplayName}] {Path.GetFileNameWithoutExtension(executable)}: {clean}");
             }
             process.OutputDataReceived += (_, args) => Capture(args.Data);
             process.ErrorDataReceived += (_, args) => Capture(args.Data);
-            PublishDiagnostic($"[{component.DisplayName}] Запуск: {Path.GetFileName(executable)} {component.Arguments}");
-            PublishDiagnostic($"[{component.DisplayName}] Источник: Flowseal {WinwsProfileComposer.FlowsealVersion}, commit {WinwsProfileComposer.FlowsealCommit[..7]}; проверки v{RouteProbePolicy.Version}; command SHA-256 {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(component.Arguments)))[..16]}; рабочая папка — каталог проверенного winws.");
+            var engineLabel = dpiEngine?.DisplayVersion ?? Path.GetFileNameWithoutExtension(executable);
+            var readableArgs = dpiEngine?.FormatReadableArguments(component.Arguments) ?? component.Arguments;
+            PublishDiagnostic($"[{component.DisplayName}] Движок: {engineLabel} ({Path.GetFileName(executable)}).");
+            PublishDiagnostic($"[{component.DisplayName}] Аргументы ({engineLabel}):\n{readableArgs}");
+            PublishDiagnostic($"[{component.DisplayName}] Запуск: {Path.GetFileName(executable)}; проверки v{RouteProbePolicy.Version}; command SHA-256 {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(component.Arguments)))[..16]}; рабочая папка — {Path.GetDirectoryName(executable)}.");
             if (!process.Start()) throw new InvalidOperationException("Windows не запустила процесс.");
+            _processGuard.TryAttach(process);
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             await Task.Delay(350, cancellationToken);
             if (process.HasExited)
             {
+                try { process.WaitForExit(500); } catch { }
                 var exitCode = process.ExitCode;
-                var output = diagnostics.IsEmpty ? string.Empty : $" Вывод: {string.Join(" | ", diagnostics)}";
-                throw new InvalidOperationException($"Компонент завершился сразу после запуска (код {exitCode}).{output}");
+                var output = diagnostics.IsEmpty ? string.Empty : $" Вывод/stderr: {string.Join(" | ", diagnostics)}";
+                throw new InvalidOperationException($"Процесс {Path.GetFileName(executable)} ({engineLabel}) завершился сразу после запуска (код {exitCode}).{output}");
             }
             process.Exited += (_, _) =>
             {
@@ -281,12 +318,20 @@ public sealed class ExternalComponentService : IDisposable
     public void Dispose()
     {
         _operations.Wait();
-        try { foreach (var (id,process) in _processes.ToArray())
+        try
         {
-            _processes.TryRemove(id,out _);process.EnableRaisingEvents=false;
-            if (IsRunning(process)) process.Kill(entireProcessTree: true);
-            process.Dispose();
+            foreach (var (id, process) in _processes.ToArray())
+            {
+                _processes.TryRemove(id, out _);
+                process.EnableRaisingEvents = false;
+                try { if (IsRunning(process)) process.Kill(entireProcessTree: true); } catch { }
+                process.Dispose();
+            }
         }
-        } finally { _operations.Release(); }
+        finally
+        {
+            _processGuard.Dispose();
+            _operations.Release();
+        }
     }
 }

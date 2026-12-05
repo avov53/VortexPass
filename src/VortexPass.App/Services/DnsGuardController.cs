@@ -37,7 +37,7 @@ internal sealed class DnsGuardController : IDisposable
         Update(new("restored", "DNS восстановлен после предыдущего завершения", CheckedAt: DateTimeOffset.UtcNow));
     }
 
-    public async Task<DnsGuardStatus> StartAsync(CancellationToken cancellationToken, string mode = "doh", IEnumerable<string>? hosts = null, string preferredProvider = "auto")
+    public async Task<DnsGuardStatus> StartAsync(CancellationToken cancellationToken, string mode = "auto", IEnumerable<string>? hosts = null, string preferredProvider = "auto")
     {
         await _gate.WaitAsync(cancellationToken);
         try { return await StartCoreAsync(cancellationToken, mode, hosts, preferredProvider); }
@@ -63,12 +63,21 @@ internal sealed class DnsGuardController : IDisposable
         _process.OutputDataReceived += OutputReceived;
         _process.ErrorDataReceived += ErrorReceived;
         _process.EnableRaisingEvents = true;
-        _process.Exited += (sender, _) =>
+        _process.Exited += async (sender, _) =>
         {
             if (!ReferenceEquals(sender, _process)) return;
             DiagnosticReceived?.Invoke(JsonSerializer.Serialize(new {type="dns.diagnostic",layer="process",reason="DNS Guard exited",exitCode=((Process)sender!).ExitCode}));
             if (File.Exists(_snapshotPath))
-                Update(new("restoreError", "DNS Guard завершён; требуется восстановление сохранённых DNS-настроек", CheckedAt: DateTimeOffset.UtcNow));
+            {
+                await _gate.WaitAsync();
+                try
+                {
+                    if(ReferenceEquals(sender,_process) && File.Exists(_snapshotPath))
+                        await RecoverStaleAsync(CancellationToken.None);
+                }
+                catch(Exception ex){Update(new("restoreError",ex.Message,CheckedAt:DateTimeOffset.UtcNow));}
+                finally{_gate.Release();}
+            }
             else if (Status.State is not ("restored" or "idle" or "portBusy" or "dohUnavailable" or "error" or "restoreError"))
                 Update(new("restored", "DNS Guard завершён; восстановление подтверждено", CheckedAt: DateTimeOffset.UtcNow));
         };
@@ -173,6 +182,7 @@ internal sealed class DnsGuardController : IDisposable
             using var document=JsonDocument.Parse(args.Data);
             if(document.RootElement.TryGetProperty("type",out var type)&&type.GetString()=="dns.diagnostic")
             { DiagnosticReceived?.Invoke(args.Data);return; }
+            if(!ReferenceEquals(sender,_process)) return;
             var status = JsonSerializer.Deserialize<DnsGuardStatus>(args.Data, new JsonSerializerOptions(JsonSerializerDefaults.Web));
             if (status is null) return;
             Update(status);

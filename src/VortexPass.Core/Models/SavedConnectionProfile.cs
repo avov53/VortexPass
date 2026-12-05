@@ -18,6 +18,7 @@ public sealed class SavedConnectionProfile
     public bool Favorite { get; set; }
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public AdvisorStrategySpec? Strategy { get; set; }
+    public int EngineVersion { get; set; } = (int)EngineKind.WinwsV2;
     public int ProbeVersion { get; set; }
     public bool RouteNeedsCheck { get; set; }
     public string StrategyNetworkKey { get; set; } = string.Empty;

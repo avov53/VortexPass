@@ -16,7 +16,14 @@ public partial class MainWindow
     {
         var proxy=GetTelegramWebProxyUri();if(proxy is null)return new("telegram",ServiceHealthState.Partial,"Выборочный WARP недоступен; прямой резерв не включается",ContentConfirmed:false);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(8));
-        try{return await TelegramWarpProbe.CheckAsync(proxy,deadline.Token);}
+        try
+        {
+            if (!_proxyManager.IsOwnedPacApplied()) return new("telegram", ServiceHealthState.Partial, "Windows не использует PAC VortexPass", ContentConfirmed:false);
+            await _warpPac.VerifyPacAsync(deadline.Token);
+            return await TelegramWarpProbe.CheckAsync(proxy,deadline.Token);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or System.Net.Http.HttpRequestException)
+        { return new("telegram", ServiceHealthState.Partial, $"Ошибка локального маршрута Telegram Web: {ex.Message}", ContentConfirmed:false); }
         catch(OperationCanceledException)when(!token.IsCancellationRequested){return new("telegram",ServiceHealthState.Partial,"Проверка WARP не завершилась за 8 секунд",ContentConfirmed:false);}
     }
     private bool IsProxyOnlyProfile()
@@ -62,7 +69,7 @@ public partial class MainWindow
         foreach(var rule in rules)_settings.Warp.RouteProfiles.Add(new WarpRouteProfile
             {Id="connection-rule-"+rule.Id,Name=rule.Name,Kind="site",Enabled=true,Connection=rule.Connection,Domains=SiteRulePolicy.Domains(rule).ToList()});
         await SetWarpConnectedAsync(true,token,runDiagnostics:false);
-        if(_warpStatus.State!=WarpConnectionState.Connected)throw new InvalidOperationException("WARP для выбранных правил не подключился: "+_warpStatus.Detail);
+        if(_warpStatus.State!=WarpConnectionState.Connected)throw new WarpProxyUnavailableException(_warpStatus.Detail);
         if(_settings.Warp.RoutingMode=="full")await LogToUiAsync("info","Выбран системный WARP: туннель действует на весь компьютер; прямые правила не являются исключениями из него.");
     }
     private async Task RestoreConnectionWarpAsync(CancellationToken token=default)
@@ -91,24 +98,33 @@ public partial class MainWindow
     private void MigrateSavedConnections()
     {
         _settings.SavedConnections ??= [];
-        if (_settings.ConnectionsMigrationVersion >= 2) return;
-        // Only existing user bookmarks are migrated. A fresh installation has no seeded profiles.
-        if (_settings.ConnectionsMigrationVersion < 1 && _settings.SavedConnections.Count == 0)
-            foreach (var favorite in _settings.FavoriteProfiles)
-                _settings.SavedConnections.Add(new()
-                {
-                    Id = Guid.NewGuid().ToString("D"), Name = $"{ProfileDisplayName(favorite.Level, favorite.Tuning, favorite.Mode)}",
-                    Services = SavedConnectionProfilePolicy.SelectedServices(_settings.Profiles),
-                    Games = [.. _settings.GameFilter.SelectedGames], Domains = [.. _settings.CustomBypassDomains],
-                    Level = favorite.Level, Tuning = favorite.Tuning, Mode = favorite.Mode, Favorite = true, FollowNetworkMode = false
-                });
-        UnifiedProfileMigration.Apply(_settings);
-        _settings.ConnectionsMigrationVersion = 2;
+        if (_settings.ConnectionsMigrationVersion < 2)
+        {
+            // Only existing user bookmarks are migrated. A fresh installation has no seeded profiles.
+            if (_settings.ConnectionsMigrationVersion < 1 && _settings.SavedConnections.Count == 0)
+                foreach (var favorite in _settings.FavoriteProfiles)
+                    _settings.SavedConnections.Add(new()
+                    {
+                        Id = Guid.NewGuid().ToString("D"), Name = $"{ProfileDisplayName(favorite.Level, favorite.Tuning, favorite.Mode)}",
+                        Services = SavedConnectionProfilePolicy.SelectedServices(_settings.Profiles),
+                        Games = [.. _settings.GameFilter.SelectedGames], Domains = [.. _settings.CustomBypassDomains],
+                        Level = favorite.Level, Tuning = favorite.Tuning, Mode = favorite.Mode, Favorite = true, FollowNetworkMode = false
+                    });
+            UnifiedProfileMigration.Apply(_settings);
+            _settings.ConnectionsMigrationVersion = 2;
+        }
+        if (_settings.ConnectionsMigrationVersion < 3)
+        {
+            ProfileEngineMigration.Apply(_settings, AppContext.BaseDirectory, preferWinws2Upgrade: true);
+            _settings.ConnectionsMigrationVersion = 3;
+        }
     }
     private static object ConnectionDto(SavedConnectionProfile p) => new
     {
         id = p.Id, name = p.Name, provider = p.Provider, services = p.Services, games = p.Games, domains = p.Domains, siteRules=p.SiteRules,
         telegramWebRoute = p.TelegramWebRoute, robloxAssetsMode = p.RobloxAssetsMode, level = p.Level, tuning = p.Tuning, mode = p.Mode, favorite = p.Favorite, updatedAt = p.UpdatedAt,
+        engineVersion = DpiEngineRegistry.NormalizeVersion(p.EngineVersion) == EngineKind.WinwsV1 ? 1 : 2,
+        engine = DpiEngineRegistry.NormalizeVersion(p.EngineVersion) == EngineKind.WinwsV1 ? "winws" : "winws2",
         hasStrategy = p.Strategy is not null && p.ProbeVersion == RouteProbePolicy.Version,
         youtubeVerification = p.YoutubeVerification,
         routeNeedsCheck = p.RouteNeedsCheck || p.Strategy is not null && p.ProbeVersion != RouteProbePolicy.Version
@@ -131,8 +147,8 @@ public partial class MainWindow
         if (old is not null) { profile.FollowNetworkMode = old.FollowNetworkMode; profile.Mode = old.Mode; }
         if (old is not null && old.TelegramWebRoute == profile.TelegramWebRoute && old.RobloxAssetsMode == profile.RobloxAssetsMode && old.Level == profile.Level && old.Tuning == profile.Tuning && old.Mode == profile.Mode &&
             old.Services.SequenceEqual(profile.Services) && old.Games.SequenceEqual(profile.Games) && old.Domains.SequenceEqual(profile.Domains) && JsonSerializer.Serialize(old.SiteRules)==JsonSerializer.Serialize(profile.SiteRules))
-        { profile.YoutubeVerification=old.YoutubeVerification; profile.Strategy = old.Strategy; profile.ProbeVersion = old.ProbeVersion; profile.RouteNeedsCheck = old.RouteNeedsCheck; profile.StrategyNetworkKey = old.StrategyNetworkKey; profile.WarpProofKey=old.WarpProofKey; profile.NetworkRoutes = new(old.NetworkRoutes ?? []); }
-        else { profile.Strategy = null; profile.ProbeVersion = 0; profile.RouteNeedsCheck = old?.Strategy is not null || old?.RouteNeedsCheck == true; }
+        { profile.EngineVersion = old.EngineVersion; profile.YoutubeVerification=old.YoutubeVerification; profile.Strategy = old.Strategy; profile.ProbeVersion = old.ProbeVersion; profile.RouteNeedsCheck = old.RouteNeedsCheck; profile.StrategyNetworkKey = old.StrategyNetworkKey; profile.WarpProofKey=old.WarpProofKey; profile.NetworkRoutes = new(old.NetworkRoutes ?? []); }
+        else { profile.EngineVersion = (int)DpiEngineRegistry.DefaultKind; profile.Strategy = null; profile.ProbeVersion = 0; profile.RouteNeedsCheck = old?.Strategy is not null || old?.RouteNeedsCheck == true; }
         if (root.TryGetProperty("recommendationId", out var recommendationId))
         {
             var id = recommendationId.GetString() ?? "";
@@ -141,11 +157,13 @@ public partial class MainWindow
             DraftRecommendationPolicy.Validate(profile, tested, CurrentNetworkKey(), DateTimeOffset.UtcNow);
             var chosen = tested.Recommendation;
             AdvisorStrategyPolicy.Validate(chosen.Strategy, profile.Level);
-            WinwsProfileComposer.Compose(SavedConnectionProfilePolicy.ServiceFlags(profile), profile.Level,
+            var targetEngine = DpiEngineRegistry.NormalizeVersion(chosen.EngineVersion);
+            WinwsProfileComposer.Compose(targetEngine, SavedConnectionProfilePolicy.ServiceFlags(profile), profile.Level,
                 new GameFilterSettings { SelectedGames = [.. profile.Games] }, null, null, profile.Tuning, advisorStrategy: chosen.Strategy,siteRules:profile.SiteRules);
+            profile.EngineVersion = (int)targetEngine;
             profile.Provider = tested.Provider;
             profile.Strategy = chosen.Strategy; profile.ProbeVersion = chosen.ProbeVersion;
-            profile.RouteNeedsCheck = false;
+            profile.RouteNeedsCheck = chosen.Services.Any(service => service.State == "warpUnavailable");
             profile.StrategyNetworkKey = tested.Network;
             profile.WarpProofKey=chosen.WarpProofKey;
             if(chosen.YoutubeRuleSignature is {} signature)
@@ -178,6 +196,8 @@ public partial class MainWindow
     private void LoadConnectionConfiguration(SavedConnectionProfile p)
     {
         p = SavedConnectionProfilePolicy.Validate(p);
+        var activeEngine = ProfileEngineMigration.PrepareRuntimeForProfile(p, AppContext.BaseDirectory);
+        _components.SetDpiEngine(activeEngine);
         if (!string.IsNullOrWhiteSpace(p.Provider)) _settings.LocalAdvisor.Provider = p.Provider;
         if (p.FollowNetworkMode)
         {
@@ -191,13 +211,16 @@ public partial class MainWindow
         _settings.SelectedConnectionId = p.Id;
         if (p.NetworkRoutes?.GetValueOrDefault(CurrentNetworkKey()) is { } cached &&
             cached.Provider == _settings.LocalAdvisor.Provider &&
-            AdvisorStrategyPolicy.CanReuseStored(cached.Strategy,p.Level,CurrentNetworkKey(),CurrentNetworkKey(),cached.ProbeVersion))
+            AdvisorStrategyPolicy.CanReuseStored(cached.Strategy,p.Level,CurrentNetworkKey(),CurrentNetworkKey(),cached.ProbeVersion) &&
+            (activeEngine == EngineKind.WinwsV1 || !ProfileEngineMigration.IsV1Strategy(cached.Strategy)))
         {
             AdvisorStrategyPolicy.Validate(cached.Strategy, p.Level);
             p.Strategy = cached.Strategy; p.ProbeVersion = cached.ProbeVersion; p.StrategyNetworkKey = CurrentNetworkKey();
             p.WarpProofKey=cached.WarpProofKey;p.YoutubeVerification=cached.YoutubeVerification;
         }
-        _settings.LocalAdvisor.AppliedStrategy = AdvisorStrategyPolicy.CanReuseStored(p.Strategy,p.Level,p.StrategyNetworkKey,CurrentNetworkKey(),p.ProbeVersion) ? p.Strategy : null;
+        _settings.LocalAdvisor.AppliedStrategy = AdvisorStrategyPolicy.CanReuseStored(p.Strategy,p.Level,p.StrategyNetworkKey,CurrentNetworkKey(),p.ProbeVersion) &&
+            (activeEngine == EngineKind.WinwsV1 || !ProfileEngineMigration.IsV1Strategy(p.Strategy)) ? p.Strategy : null;
+        _settings.LocalAdvisor.AppliedEngineVersion = (int)activeEngine;
         _settings.LocalAdvisor.AppliedProbeVersion = p.ProbeVersion;
         _settings.LocalAdvisor.AppliedMode = p.Mode; _settings.LocalAdvisor.AppliedNetworkKey = p.StrategyNetworkKey;
     }

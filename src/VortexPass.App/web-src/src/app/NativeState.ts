@@ -58,6 +58,7 @@ type WarpInfo = {
   scenarios: { telegram: boolean; games: boolean };
   performance?: WarpPerformance;
   diagnostics?: {
+    apiStatus?: string;
     routeActive: boolean;
     dnsAvailable: boolean;
     latencyMs?: number;
@@ -79,7 +80,7 @@ type NativeWindow = Window & {
     autostart?: boolean;
     tray?: boolean;
     selectedDnsProvider?: "auto" | "google" | "cloudflare" | "quad9";
-  dnsMode?: "system" | "google-udp" | "doh";
+  dnsMode?: "auto" | "system" | "google-udp" | "doh";
     startProtectionOnStartup?: boolean;
     startupConnectionError?: string; startupConnectionId?: string;
     startupProfileChoiceRequired?: boolean;
@@ -132,7 +133,7 @@ interface SettingsInfo {
   autostart: boolean;
   tray: boolean;
   selectedDnsProvider?: "auto" | "google" | "cloudflare" | "quad9";
-  dnsMode?: "system" | "google-udp" | "doh";
+  dnsMode?: "auto" | "system" | "google-udp" | "doh";
   startProtectionOnStartup?: boolean;
   startupConnectionError?: string; startupConnectionId?: string;
     startupProfileChoiceRequired?: boolean;
@@ -160,7 +161,7 @@ interface CompatibilityInfo {
   pinnedIpDetail?: string;
   routes?: Record<string, { strategy?: string; route?: string; state?: string; detail?: string; checkedAt?: string }>;
 }
-interface AdvisorCandidate { id?: string; level: string; tuning: number; mode?: "standard" | "mobile"; label: string; healthy: number; total: number; latencyMs: number | null; jitterMs?: number | null; fullyConfirmed?: boolean; summary: string; score?: number; source?: string; services?: { service: string; confirmed: boolean; detail: string; groups?: {id:string;state:string;detail:string}[] }[] }
+interface AdvisorCandidate { id?: string; level: string; tuning: number; mode?: "standard" | "mobile"; label: string; healthy: number; total: number; latencyMs: number | null; jitterMs?: number | null; fullyConfirmed?: boolean; summary: string; score?: number; source?: string; services?: { service: string; state: string; confirmed: boolean; detail: string; groups?: {id:string;state:string;detail:string}[] }[] }
 interface AdvisorModelInfo { provider: string; providers: string[]; model: { ready: boolean; name: string; detail: string } }
 interface AdvisorInfo {
   phase?:number; elapsedMs?:number; remainingMs?:number;
@@ -249,7 +250,7 @@ export function useNativeApp() {
     reduceMotion: false,
     autostart: Boolean(nativeSetting("autostart", false)),
     tray: Boolean(nativeSetting("tray", true)),
-    dnsMode: nativeSetting("dnsMode", "google-udp"),
+    dnsMode: nativeSetting("dnsMode", "auto"),
     selectedDnsProvider: nativeSetting("selectedDnsProvider", "auto"),
     startProtectionOnStartup: nativeSetting("startProtectionOnStartup", false),
     startupConnectionId: nativeSetting("startupConnectionId", ""),
@@ -323,7 +324,7 @@ export function useNativeApp() {
         reduceMotion: Boolean(message.reduceMotion ?? current.reduceMotion),
         autostart: Boolean(message.autostart),
         tray: Boolean(message.tray),
-        dnsMode: message.dnsMode ?? current.dnsMode ?? "google-udp",
+        dnsMode: message.dnsMode ?? current.dnsMode ?? "auto",
         selectedDnsProvider: message.selectedDnsProvider ?? current.selectedDnsProvider ?? "auto",
         startProtectionOnStartup: Boolean(message.startProtectionOnStartup ?? current.startProtectionOnStartup),
         startupConnectionError: message.startupConnectionError, startupConnectionId: message.startupConnectionId ?? current.startupConnectionId, startupProfileChoiceRequired: message.startupProfileChoiceRequired ?? current.startupProfileChoiceRequired, startupStrategy: message.startupStrategy ?? current.startupStrategy ?? "auto",

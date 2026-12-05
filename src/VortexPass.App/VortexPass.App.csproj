@@ -6,9 +6,7 @@
     <OutputType>WinExe</OutputType>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <SeasonalBuild Condition="'$(SeasonalBuild)' == ''">true</SeasonalBuild>
     <ApplicationIcon>Assets\VortexPass.ico</ApplicationIcon>
-    <ApplicationIcon Condition="'$(SeasonalBuild)' == 'true'">Assets\Halloween.ico</ApplicationIcon>
     <AssemblyName>VortexPass</AssemblyName>
     <RootNamespace>VortexPass.App</RootNamespace>
 
@@ -20,9 +18,9 @@
     <Content Include="..\..\assets\external-components.json" Link="assets\external-components.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\components\local-ai\**\*" Link="local-ai\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\components\warp-installer\*" Link="warp-installer\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="web-dist\**\*" Link="web\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="web-dist\**\*" Exclude="web-dist\halloween-logo.png" Link="web\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Resource Include="Assets\VortexPass.ico" />
-    <Content Include="Assets\*.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\VortexPass.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Resource Include="Assets\VortexPass-logo.png" />
   </ItemGroup>
   <Target Name="CopyUpdaterToApplicationOutput" AfterTargets="Build">

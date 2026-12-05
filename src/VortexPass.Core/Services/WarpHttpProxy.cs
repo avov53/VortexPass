@@ -21,14 +21,14 @@ public sealed class WarpHttpProxy : IAsyncDisposable
     public WarpProxyMetrics Metrics=>new(DiagnosticsEnabled,Volatile.Read(ref _active),Interlocked.Read(ref _completed),Interlocked.Read(ref _failures),Interlocked.Read(ref _rejected),Interlocked.Read(ref _sent),Interlocked.Read(ref _received),Interlocked.Read(ref _handshakes),Interlocked.Read(ref _handshakes) is var n&&n>0?Interlocked.Read(ref _handshakeTicks)*1000.0/Stopwatch.Frequency/n:null);
     public int Port=>((IPEndPoint)_listener!.LocalEndpoint).Port;
     public static bool Allows(string host,IEnumerable<string> domains)=>domains.Any(d=>host.Equals(d,StringComparison.OrdinalIgnoreCase)||host.EndsWith("."+d,StringComparison.OrdinalIgnoreCase));
-    public async Task<int> StartAsync(IEnumerable<string> domains,int socksPort,CancellationToken token)
+    public async Task<int> StartAsync(IEnumerable<string> domains,int socksPort,CancellationToken token, UserProxyEndpoint? custom = null)
     {
         await StopAsync();token.ThrowIfCancellationRequested();var allowed=domains.Select(WarpRoutingPlanner.NormalizeDomain).Where(d=>d is not null).Cast<string>().ToArray();
         _listener=new(IPAddress.Loopback,0);_listener.Start();
         // Starting-operation cancellation must not kill an established proxy.
-        _lifetime=new();_loop=AcceptAsync(_listener,allowed,socksPort,_lifetime.Token);return Port;
+        _lifetime=new();_loop=AcceptAsync(_listener,allowed,socksPort,custom,_lifetime.Token);return Port;
     }
-    private async Task AcceptAsync(TcpListener listener,string[] allowed,int socksPort,CancellationToken token)
+    private async Task AcceptAsync(TcpListener listener,string[] allowed,int socksPort,UserProxyEndpoint? custom,CancellationToken token)
     {
         while(!token.IsCancellationRequested)
         {
@@ -39,10 +39,10 @@ public sealed class WarpHttpProxy : IAsyncDisposable
             _connections[id]=completion.Task;Interlocked.Increment(ref _active);
             _=TrackAsync();
             async Task TrackAsync()
-            {try{await ServeAsync(client,allowed,socksPort,token);}catch{Interlocked.Increment(ref _failures);client.Dispose();}finally{Interlocked.Decrement(ref _active);Interlocked.Increment(ref _completed);_connections.TryRemove(id,out _);completion.TrySetResult();}}
+            {try{await ServeAsync(client,allowed,socksPort,custom,token);}catch{Interlocked.Increment(ref _failures);client.Dispose();}finally{Interlocked.Decrement(ref _active);Interlocked.Increment(ref _completed);_connections.TryRemove(id,out _);completion.TrySetResult();}}
         }
     }
-    private async Task ServeAsync(TcpClient client,string[] allowed,int socksPort,CancellationToken token)
+    private async Task ServeAsync(TcpClient client,string[] allowed,int socksPort,UserProxyEndpoint? custom,CancellationToken token)
     {
         using(client)
         try
@@ -58,10 +58,12 @@ public sealed class WarpHttpProxy : IAsyncDisposable
             if(first.Length!=3||!text.EndsWith("\r\n\r\n",StringComparison.Ordinal))return;
             var connect=first[0]=="CONNECT";Uri target;
             if(!Uri.TryCreate(connect?"https://"+first[1]:first[1],UriKind.Absolute,out target!)||target.UserInfo.Length>0||
-                target.Scheme is not ("http" or "https")||target.Port is not (80 or 443)||!Allows(target.IdnHost,allowed))
+                target.Scheme is not ("http" or "https")||target.Port is not (80 or 443)|| (custom is not null && (!connect || target.Port!=443)) ||!Allows(target.IdnHost,allowed))
             {await input.WriteAsync("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(),handshake.Token);return;}
-            using var upstream=new TcpClient();await upstream.ConnectAsync(IPAddress.Loopback,socksPort,handshake.Token);var output=upstream.GetStream();
-            await OpenSocksAsync(output,target.IdnHost,target.Port,handshake.Token);
+            using var upstream=new TcpClient();
+            await upstream.ConnectAsync(custom?.Host ?? "127.0.0.1",custom?.Port ?? socksPort,handshake.Token);
+            using var output=custom is null ? upstream.GetStream() : await custom.OpenAsync(upstream.GetStream(),target.IdnHost,target.Port,handshake.Token);
+            if(custom is null) await OpenSocksAsync(output,target.IdnHost,target.Port,handshake.Token);
             if(DiagnosticsEnabled){Interlocked.Increment(ref _handshakes);Interlocked.Add(ref _handshakeTicks,Stopwatch.GetTimestamp()-started);}
             if(connect)await input.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(),handshake.Token);
             else
@@ -75,7 +77,7 @@ public sealed class WarpHttpProxy : IAsyncDisposable
             var send=CopyAsync(input,output,upstream.Client,true,relay);var receive=CopyAsync(output,input,client.Client,false,relay);
             await Task.WhenAll(send,receive);
         }
-        catch(Exception ex)when(ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException){if(!token.IsCancellationRequested)Interlocked.Increment(ref _failures);/* No URLs, headers or credentials. */}
+        catch(Exception ex)when(ex is IOException or SocketException or System.Security.Authentication.AuthenticationException or OperationCanceledException or ObjectDisposedException){if(!token.IsCancellationRequested)Interlocked.Increment(ref _failures);/* No URLs, headers or credentials. */}
         finally{_clients.Release();}
     }
     private async Task CopyAsync(Stream source,Stream destination,Socket destinationSocket,bool upload,CancellationTokenSource relay)
@@ -94,11 +96,22 @@ public sealed class WarpHttpProxy : IAsyncDisposable
         }
         catch{relay.Cancel();throw;}
     }
-    public static async Task OpenSocksAsync(Stream stream,string host,int port,CancellationToken token)
+    public static async Task OpenSocksAsync(Stream stream,string host,int port,CancellationToken token,string username="",string password="")
     {
         var name=Encoding.ASCII.GetBytes(new System.Globalization.IdnMapping().GetAscii(host));if(name.Length>255)throw new IOException("SOCKS host too long");
-        await stream.WriteAsync(new byte[]{5,1,0},token);var response=new byte[2];await stream.ReadExactlyAsync(response,token);
-        if(response[0]!=5||response[1]!=0)throw new IOException("SOCKS authentication unavailable");
+        byte method = username.Length == 0 ? (byte)0 : (byte)2;
+        await stream.WriteAsync(new byte[]{5,1,method},token);
+        var response=new byte[2];
+        await stream.ReadExactlyAsync(response,token);
+        if(response[0]!=5||response[1]!=method)throw new IOException("SOCKS authentication unavailable");
+        if(method==2)
+        {
+            var user=Encoding.UTF8.GetBytes(username);
+            var secret=Encoding.UTF8.GetBytes(password);
+            await stream.WriteAsync(new byte[]{1,(byte)user.Length}.Concat(user).Append((byte)secret.Length).Concat(secret).ToArray(),token);
+            await stream.ReadExactlyAsync(response,token);
+            if(response[0]!=1||response[1]!=0)throw new IOException("SOCKS credentials rejected");
+        }
         var request=new byte[7+name.Length];request[0]=5;request[1]=1;request[3]=3;request[4]=(byte)name.Length;name.CopyTo(request,5);request[^2]=(byte)(port>>8);request[^1]=(byte)port;
         await stream.WriteAsync(request,token);var result=new byte[4];await stream.ReadExactlyAsync(result,token);
         if(result[0]!=5||result[1]!=0||result[2]!=0)throw new IOException("SOCKS target unavailable");

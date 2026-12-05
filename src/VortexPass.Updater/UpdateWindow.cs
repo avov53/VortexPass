@@ -7,15 +7,15 @@ internal sealed class UpdateWindow : IDisposable
     private readonly ManualResetEventSlim ready=new(false);
     private readonly TaskCompletionSource closed=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Form? form;private Label? detail;private Label? heading;private Button? close;private bool finished;
-    public UpdateWindow(bool light,bool seasonal)
+    public UpdateWindow(bool light)
     {
         thread=new Thread(()=>
         {
-            var bg=light?Color.FromArgb(255,248,241):Color.FromArgb(24,20,28);
-            var fg=light?Color.FromArgb(52,34,55):Color.FromArgb(246,237,244);
-            var accent=seasonal?Color.FromArgb(235,137,65):Color.FromArgb(55,133,250);
+            var bg=light?Color.FromArgb(255,255,255):Color.FromArgb(24,24,24);
+            var fg=light?Color.FromArgb(32,32,32):Color.FromArgb(245,245,245);
+            var accent=Color.FromArgb(55,133,250);
             form=new Form{Text="Обновление VortexPass",ClientSize=new Size(520,330),StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,ForeColor=fg,Font=new Font("Segoe UI",10),AutoScaleMode=AutoScaleMode.Dpi};
-            var logoPath=Path.Combine(AppContext.BaseDirectory,"Assets",seasonal?"Halloween-logo.png":"VortexPass-logo.png");
+            var logoPath=Path.Combine(AppContext.BaseDirectory,"Assets","VortexPass-logo.png");
             if(File.Exists(logoPath)){var logo=new PictureBox{Left=30,Top=24,Width=64,Height=64,SizeMode=PictureBoxSizeMode.Zoom,Image=Image.FromFile(logoPath)};form.Controls.Add(logo);form.Disposed+=(_,_)=>logo.Image?.Dispose();}
             heading=new Label{Left=112,Top=38,Width=370,Height=38,Text="Обновляем VortexPass",Font=new Font("Segoe UI",19,FontStyle.Bold)};
             detail=new Label{Left=30,Top=117,Width=455,Height=115,Text="Подготавливаем обновление…",AutoEllipsis=true};

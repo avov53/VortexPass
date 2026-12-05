@@ -21,7 +21,7 @@ public partial class MainWindow
         var previousPending=_settings.PendingConnectionWarpRestore;
         WarpNativeConfiguration? native=null;
         _warpTransitioning=true;
-        using var operation=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);operation.CancelAfter(TimeSpan.FromSeconds(60));
+        using var operation=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);operation.CancelAfter(TimeSpan.FromSeconds(WarpAdaptiveSearch.BudgetSeconds + 15));
         try
         {
             await PublishWarpStatusAsync();
@@ -33,14 +33,16 @@ public partial class MainWindow
                 if(!wasConnected)return;
                 await StopWarpRoutingAsync(token);
                 await _warpService.SetConnectedAsync(false,token);
-                if(GetEffectiveWarpRoutingMode() is "smart" or "proxy")_warpStatus=await ConnectSelectiveWarpAsync(token);
+                var mode = GetEffectiveWarpRoutingMode();
+                var adaptive = mode is "smart" or "proxy" || mode == "full" && WarpTransportPolicy.IsAutomatic(_settings.Warp);
+                if (adaptive) _warpStatus = await ConnectAdaptiveWarpAsync(mode is "smart" or "proxy", token);
                 else
                 {
                     _warpStatus=await ApplyWarpClientPreferencesAsync(false,token);
                     _warpStatus=await _warpService.SetConnectedAsync(true,token);
                 }
                 if(_warpStatus.State!=WarpConnectionState.Connected)throw new InvalidOperationException(_warpStatus.Detail);
-                await ApplyWarpRoutingAsync(token);
+                if (!adaptive) await ApplyWarpRoutingAsync(token);
             },token=>_settingsStore.SaveAsync(_settings,token),async token=>
             {
                 _settings.Warp=previous;
@@ -87,9 +89,10 @@ public partial class MainWindow
     {
         if(_warpTransitioning||_advisorRunning)return;
         var wasConnected=_warpStatus.State==WarpConnectionState.Connected;
-        using var operation=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);operation.CancelAfter(TimeSpan.FromSeconds(90));
+        using var operation=CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);operation.CancelAfter(TimeSpan.FromSeconds(WarpAdaptiveSearch.BudgetSeconds + 20));
         var native=await _warpService.CaptureNativeConfigurationAsync(operation.Token);
         var originalBootstrap=_warpBootstrapMode;
+        var originalPending = _settings.PendingConnectionWarpRestore;
         var originalVariant=_activeWarpVariant;var originalConfirmed=_warpRouteConfirmed;var succeeded=false;
         try
         {
@@ -111,6 +114,7 @@ public partial class MainWindow
                 _warpBootstrapMode=originalBootstrap;
                 if(wasConnected&&WarpPreflight.RequiresBootstrap(originalBootstrap))await _warpBootstrap.StartAsync(WinwsProfileComposer.ComposeWarpBootstrap(originalBootstrap),_protectionRequested,restore.Token);
                 await _warpService.RestoreNativeConfigurationAsync(native,wasConnected,restore.Token);
+                _settings.PendingConnectionWarpRestore = originalPending;
                 _warpStatus=await _warpService.GetStatusAsync(restore.Token);
                 _settings.Warp.RequestedConnected=wasConnected;_activeWarpVariant=originalVariant;_warpRouteConfirmed=originalConfirmed&&wasConnected;
                 if(wasConnected)await ApplyWarpRoutingAsync(restore.Token);

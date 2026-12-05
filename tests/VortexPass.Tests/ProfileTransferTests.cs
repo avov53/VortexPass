@@ -16,7 +16,7 @@ internal static class ProfileTransferTests
         if(json.Contains("private-network")||json.Contains("AppliedStrategy"))throw new Exception("Private evidence exported");
         void Reject(string text){try{ProfileTransferService.Parse(text);}catch(ArgumentException){return;}throw new Exception("Unsafe profile accepted");}
         Reject(json.Replace("\"siteRules\": []","\"siteRules\": [{\"command\":\"unsafe\"}]"));
-        Reject(json.Replace("\"version\": 5","\"version\": 99"));
+        Reject(json.Replace("\"version\": 6","\"version\": 99"));
         Reject(json.Replace("\"domains\": [","\"domains\": [null,"));
         Reject(json.Replace("\"name\":", "\"command\":\"winws --unsafe\",\"name\":"));
         Reject(new string('x',65537));Reject("vortexpass-profile:%%invalid");
@@ -24,7 +24,7 @@ internal static class ProfileTransferTests
         if(hosts.Contains("api.devices.cloudflare.com")||hosts.Contains("www.youtube.com"))throw new Exception("Unselected DNS blocks profile tests");
         var command=WinwsProfileComposer.Compose(new(){Discord=true},"aggressive",new(),null,null,3);
         var dns=command.Split(" --new").Where(rule=>rule.Contains("list-doh"));
-        if(dns.Any(rule=>rule.Contains("repeats=18")||!rule.Contains("cutoff=n3")))throw new Exception("Global tuning leaks into resolver route");
+        if(dns.Any(rule=>rule.Contains("repeats=18")||!rule.Contains("--out-range=-n3")))throw new Exception("Global tuning leaks into resolver route");
         return Task.CompletedTask;
     }
 }

@@ -11,7 +11,7 @@ namespace VortexPass.DnsGuard;
 
 internal static class Program
 {
-    internal sealed record Provider(string Name, Uri Uri, IPAddress[] BootstrapAddresses, HttpClient Client, bool PlainDns = false);
+    internal sealed record Provider(string Name, Uri Uri, IPAddress[] BootstrapAddresses, HttpClient Client, bool PlainDns = false, int PlainPort = 53);
     private sealed record CachedResponse(byte[] Payload, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -65,6 +65,7 @@ internal static class Program
                 WriteStatus(new("error", "Не найден активный адаптер с интернет-шлюзом", selected.Name, CheckedAt: DateTimeOffset.UtcNow));
                 return 4;
             }
+            server.ConfigureAdapter(snapshot);
             Directory.CreateDirectory(Path.GetDirectoryName(snapshotPath)!);
             await WriteAtomicAsync(snapshotPath, JsonSerializer.Serialize(snapshot, JsonOptions));
 
@@ -81,11 +82,10 @@ internal static class Program
                 selected = await server.SelectProviderAsync(lifetime.Token, rejected);
                 if (selected is null) throw new IOException($"Windows DNS не подтверждён: {string.Join(", ", missing)}");
                 server.ClearCache();
-                await FlushDnsAsync();
             }
 
             WriteStatus(new("ready", "Выбранный DNS готов", selected.Name, snapshot.InterfaceAlias, snapshot.InterfaceIndex, DateTimeOffset.UtcNow));
-            server.ResolverChanged = resolver => Console.Out.WriteLine(JsonSerializer.Serialize(new {type="dns.diagnostic",layer="resolver",resolver,reason="resolver changed; Windows validation pending"},JsonOptions));
+            server.ResolverChanged = resolver => WriteStatus(new("ready", "DNSGuard переключил резолвер.", resolver, snapshot.InterfaceAlias, snapshot.InterfaceIndex, DateTimeOffset.UtcNow));
             var parentTask = MonitorParentAsync(parentPid, lifetime.Token);
             var inputTask = MonitorInputAsync(server,lifetime.Token);
             var healthTask=MonitorDnsAsync(server,snapshot,lifetime.Token);
@@ -130,16 +130,18 @@ internal static class Program
         return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
     }
 
-    private static Provider[] CreateProviders(string? mode = null) => mode == "google-udp" ?
-    [
-        new("Google UDP 8.8.8.8", new Uri("https://dns.google/dns-query"), [IPAddress.Parse("8.8.8.8")], new HttpClient(), true),
-        new("Google UDP 8.8.4.4", new Uri("https://dns.google/dns-query"), [IPAddress.Parse("8.8.4.4")], new HttpClient(), true)
-    ] :
-    [
-        CreateProvider("Cloudflare", "https://cloudflare-dns.com/dns-query", "1.1.1.1", "1.0.0.1"),
-        CreateProvider("Google", "https://dns.google/dns-query", "8.8.8.8", "8.8.4.4"),
-        CreateProvider("Quad9", "https://dns.quad9.net/dns-query", "9.9.9.9", "149.112.112.112")
-    ];
+    internal static Provider[] CreateProviders(string? mode = null)
+    {
+        Provider[] doh = [
+            CreateProvider("Cloudflare", "https://cloudflare-dns.com/dns-query", "1.1.1.1", "1.0.0.1"),
+            CreateProvider("Google", "https://dns.google/dns-query", "8.8.8.8", "8.8.4.4"),
+            CreateProvider("Quad9", "https://dns.quad9.net/dns-query", "9.9.9.9", "149.112.112.112")
+        ];
+        if (mode == "doh") return doh;
+        var udp = new[] { "8.8.8.8", "8.8.4.4" }.Select(ip =>
+            new Provider("Google UDP " + ip, doh[1].Uri, [IPAddress.Parse(ip)], new HttpClient(), true));
+        return mode == "google-udp" ? [.. udp, .. doh] : [.. doh, .. udp];
+    }
 
     private static Provider CreateProvider(string name, string uri, params string[] addresses)
     {
@@ -181,6 +183,7 @@ internal static class Program
     private static async Task MonitorDnsAsync(DnsServer server,DnsAdapterSnapshot snapshot,CancellationToken token)
     {
         var consecutiveFailures = 0;
+        var networkKey = WarpService.GetNetworkFingerprint();
         while(!token.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(15),token);
@@ -188,6 +191,16 @@ internal static class Program
             var current=await CaptureActiveAdapterAsync();
             if(current is null||current.InterfaceGuid!=snapshot.InterfaceGuid)
             {WriteStatus(new("error","Активный адаптер изменился; DNS прежнего адаптера восстанавливается",CheckedAt:DateTimeOffset.UtcNow));return;}
+            var currentKey = WarpService.GetNetworkFingerprint();
+            if (networkKey != currentKey)
+            {
+                networkKey = currentKey;
+                server.ClearCache();
+                server.ResetProviderRejections();
+                var next = await server.SelectProviderAsync(token);
+                if (next is null) throw new IOException("После смены сети DNS недоступен.");
+                WriteStatus(new("ready", "DNS перепроверен после смены сети", next.Name, snapshot.InterfaceAlias, snapshot.InterfaceIndex, DateTimeOffset.UtcNow));
+            }
             var local=await server.CheckLoopbackAsync(token);
             var missing=await RouteProbePolicy.MissingWindowsDnsAsync(token, [DnsDiagnosticsService.ControlHost]);
             Console.Out.WriteLine(JsonSerializer.Serialize(new {type="dns.diagnostic",layer="windows",durationMs=watch.ElapsedMilliseconds,missingDomains=missing.Count,loopback=local},JsonOptions));
@@ -197,7 +210,6 @@ internal static class Program
             server.ClearCache();
             server.ResetProviderRejections();
             var resolver=await server.SelectProviderAsync(token,server.CurrentResolver is { } previous?[previous]:[]);
-            await FlushDnsAsync();
             if(resolver is not null && await server.CheckLoopbackAsync(token) && (await RouteProbePolicy.MissingWindowsDnsAsync(token,[DnsDiagnosticsService.ControlHost])).Count==0)
             {
                 consecutiveFailures = 0;
@@ -270,7 +282,7 @@ internal static class Program
             : $"$v6|Set-DnsClientServerAddress -ServerAddresses @({Values(snapshot.DnsServersV6)})";
         var offlineV4=snapshot.AutomaticV4?"":string.Join(',',snapshot.DnsServersV4.Where(v=>IPAddress.TryParse(v,out _)));
         var offlineV6=snapshot.AutomaticV6?"":string.Join(',',snapshot.DnsServersV6.Where(v=>IPAddress.TryParse(v,out _)));
-        await RunPowerShellAsync($"$a=Get-NetAdapter -IncludeHidden | Where-Object {{[guid]$_.InterfaceGuid -eq '{interfaceGuid:D}'}} | Select-Object -First 1; if($a){{$d=Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex;$v4=$d|Where-Object AddressFamily -eq 2;$v6=$d|Where-Object AddressFamily -eq 23;{v4};{v6}}}else{{$p4='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\{{{interfaceGuid:D}}}';$p6='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters\\Interfaces\\{{{interfaceGuid:D}}}';if(Test-Path -LiteralPath $p4){{Set-ItemProperty -LiteralPath $p4 -Name NameServer -Value '{offlineV4}'}};if(Test-Path -LiteralPath $p6){{Set-ItemProperty -LiteralPath $p6 -Name NameServer -Value '{offlineV6}'}}}}", requireOutput: false);
+        await RunPowerShellAsync($"$a=Get-NetAdapter -IncludeHidden | Where-Object {{[guid]$_.InterfaceGuid -eq '{interfaceGuid:D}'}} | Select-Object -First 1; if($a){{$d=Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex;$v4=$d|Where-Object AddressFamily -eq 2;$v6=$d|Where-Object AddressFamily -eq 23;if((@($v4.ServerAddresses) -join ',') -eq '127.0.0.1'){{{v4}}};if((@($v6.ServerAddresses) -join ',') -eq '::1'){{{v6}}}}}else{{$p4='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\{{{interfaceGuid:D}}}';$p6='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters\\Interfaces\\{{{interfaceGuid:D}}}';if((Get-ItemProperty -LiteralPath $p4 -Name NameServer -ErrorAction SilentlyContinue).NameServer -eq '127.0.0.1'){{Set-ItemProperty -LiteralPath $p4 -Name NameServer -Value '{offlineV4}'}};if((Get-ItemProperty -LiteralPath $p6 -Name NameServer -ErrorAction SilentlyContinue).NameServer -eq '::1'){{Set-ItemProperty -LiteralPath $p6 -Name NameServer -Value '{offlineV6}'}}}}", requireOutput: false);
     }
 
     private static async Task<bool> RestoreSnapshotAsync(string path)
@@ -349,6 +361,19 @@ internal static class Program
         private readonly List<UdpClient> _udp = [];
         private readonly List<TcpListener> _tcp = [];
         private Provider? _selected;
+        private readonly ConcurrentDictionary<string,long> _retryAfter = new();
+        private IPAddress[] _adapterDns = [];
+        private string? _adapterSuffix;
+        public void ConfigureAdapter(DnsAdapterSnapshot snapshot)
+        {
+            _adapterDns = snapshot.DnsServersV4.Concat(snapshot.DnsServersV6)
+                .Select(s => IPAddress.TryParse(s, out var address) ? address : null)
+                .OfType<IPAddress>().Where(a => !IPAddress.IsLoopback(a) && !a.Equals(IPAddress.Any) && !a.Equals(IPAddress.IPv6Any)).Distinct().ToArray();
+            _adapterSuffix = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .FirstOrDefault(n => string.Equals(n.Id.Trim('{','}'),snapshot.InterfaceGuid,StringComparison.OrdinalIgnoreCase))
+                ?.GetIPProperties().DnsSuffix;
+            ClearCache();
+        }
 
         public IReadOnlyList<string> RequiredHosts { get; }
         private readonly string? _preferredProvider;
@@ -389,8 +414,9 @@ internal static class Program
             if(now-previous>=30000&&Interlocked.CompareExchange(ref _lastSummaryTicks,now,previous)==previous)
                 Console.Out.WriteLine(JsonSerializer.Serialize(new{type="dns.diagnostic",layer="summary",queries=Interlocked.Exchange(ref _queryCount,0),transportErrors=Interlocked.Exchange(ref _errorCount,0)},JsonOptions));
         }
-        public void ClearCache() { _cache.Clear();_knownIpv4.Clear(); }
-        public void ResetProviderRejections()=>_rejectedProviders.Clear();
+        private long _cacheGeneration;
+        public void ClearCache() { Interlocked.Increment(ref _cacheGeneration); _cache.Clear();_knownIpv4.Clear(); }
+        public void ResetProviderRejections(){ _rejectedProviders.Clear(); _retryAfter.Clear(); }
         private readonly ConcurrentDictionary<string,bool> _rejectedProviders = new(StringComparer.OrdinalIgnoreCase);
         public string? CurrentResolver => _selected?.Name;
         public async Task<Provider?> SelectProviderAsync(CancellationToken cancellationToken, IEnumerable<string>? rejected = null)
@@ -426,8 +452,14 @@ internal static class Program
                 }
                 catch { return (Provider: (Provider?)null, Ms: long.MaxValue); }
             }));
+            foreach (var provider in _providers)
+            {
+                if (attempts.Any(a => a.Provider == provider)) _retryAfter.TryRemove(provider.Name,out _);
+                else _retryAfter[provider.Name] = Environment.TickCount64 + 30000;
+            }
             _selected = attempts.Where(item => item.Provider is not null)
-                .OrderByDescending(item => item.Provider!.Name.Equals(_preferredProvider, StringComparison.OrdinalIgnoreCase) || _preferredProvider is "8.8.8.8" or "8.8.4.4" && item.Provider.Name.EndsWith(" "+_preferredProvider,StringComparison.Ordinal))
+                .OrderByDescending(item => item.Provider!.PlainDns == _providers[0].PlainDns)
+                .ThenByDescending(item => item.Provider!.Name.Equals(_preferredProvider, StringComparison.OrdinalIgnoreCase) || _preferredProvider is "8.8.8.8" or "8.8.4.4" && item.Provider.Name.EndsWith(" "+_preferredProvider,StringComparison.Ordinal))
                 .ThenBy(item => item.Ms).Select(item => item.Provider).FirstOrDefault();
             return _selected;
         }
@@ -512,7 +544,7 @@ internal static class Program
         private async Task<byte[]> ResolveAsync(byte[] query, CancellationToken cancellationToken)
         {
             if (query.Length < 12) throw new InvalidDataException("Short DNS query");
-            var key = Convert.ToHexString(query.AsSpan(2));
+            var key = $"{Interlocked.Read(ref _cacheGeneration)}:{Convert.ToHexString(query.AsSpan(2))}";
             if (_cache.TryGetValue(key, out var cached) && cached.ExpiresAt > DateTimeOffset.UtcNow)
                 return WithId(DnsWirePolicy.Age(cached.Payload, DateTimeOffset.UtcNow - cached.CreatedAt), query[0], query[1]);
             var normalizedQuery=WithId(query,0,0);
@@ -527,10 +559,37 @@ internal static class Program
         private readonly SemaphoreSlim _queryGate = new(16);
         private async Task<byte[]> ResolveUncachedAsync(byte[] query,string key,CancellationToken cancellationToken)
         {
-            var eligible = _providers.Where(p => !_rejectedProviders.ContainsKey(p.Name)).ToArray();
-            var selected=_selected;
-            var ordered = selected is null ? eligible : [selected, .. eligible.Where(provider => provider != selected)];
-            var result=await StableDnsFallback.QueryAsync(ordered,(provider,token)=>QueryAsync(provider,query,token),cancellationToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            try { return await ResolveWithinDeadlineAsync(query,key,deadline.Token); }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            { throw new TimeoutException("Исчерпан общий срок DNS-запроса"); }
+        }
+
+        private async Task<byte[]> ResolveWithinDeadlineAsync(byte[] query,string key,CancellationToken cancellationToken)
+        {
+            if (DnsModePolicy.IsLocal(DnsWirePolicy.QuestionName(query), _adapterSuffix))
+            {
+                var reply = await StableDnsFallback.QueryAsync(_adapterDns,
+                    (ip, token) => QueryPlainDnsAsync(ip,query,token), cancellationToken);
+                return reply.Payload;
+            }
+            var selected = _selected;
+            var ordered = _providers.Where(p => !_rejectedProviders.ContainsKey(p.Name))
+                .OrderBy(p => _retryAfter.TryGetValue(p.Name,out var retry) && retry > Environment.TickCount64)
+                .ThenByDescending(p => p.PlainDns == _providers[0].PlainDns)
+                .ThenByDescending(p => p == selected).ToArray();
+            var result = await StableDnsFallback.QueryAsync(ordered, async (provider, token) =>
+            {
+                try { return await QueryAsync(provider, query, token); }
+                catch (Exception ex) when (!token.IsCancellationRequested && ex is IOException or HttpRequestException or SocketException or OperationCanceledException or InvalidDataException)
+                {
+                    _retryAfter[provider.Name] = Environment.TickCount64 + 30000;
+                    throw new IOException("DNS upstream failed: " + provider.Name, ex);
+                }
+            }, cancellationToken);
+            if (selected != result.Provider && Interlocked.CompareExchange(ref _selected,result.Provider,selected) == selected)
+                ResolverChanged?.Invoke(result.Provider.Name);
             var payload=result.Payload;
             var robloxResolver=result.Provider.Name;
             if(RobloxDnsRecovery.Needed(query,payload))
@@ -538,7 +597,7 @@ internal static class Program
                 var reserve=ordered.FirstOrDefault(p=>p!=result.Provider&&p.PlainDns);
                 if(reserve is not null)payload=await RobloxDnsRecovery.ResolveAsync(query,payload,t=>QueryAsync(reserve,query,t),cancellationToken);
                 if(!ReferenceEquals(payload,result.Payload)&&reserve is not null)robloxResolver=reserve.Name;
-                if(RobloxDnsRecovery.Needed(query,payload))
+                if(ordered.Any(p=>p.PlainDns) && RobloxDnsRecovery.Needed(query,payload))
                 {
                     using var recovery=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);recovery.CancelAfter(TimeSpan.FromSeconds(4));
                     try
@@ -567,7 +626,7 @@ internal static class Program
         private async Task<byte[]> QueryAsync(Provider provider, byte[] query, CancellationToken cancellationToken)
         {
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(provider.PlainDns ? 3100 : 1600));
             await _queryGate.WaitAsync(timeout.Token);
             var watch=Stopwatch.StartNew();
             int? responseCode=null;
@@ -575,10 +634,13 @@ internal static class Program
             {
             if (provider.PlainDns)
             {
-                var exchange=await DnsDiagnosticsService.QueryPlainAsync(provider.BootstrapAddresses[0],query,timeout.Token);
+                var exchange=await DnsDiagnosticsService.QueryPlainAsync(provider.BootstrapAddresses[0],query,timeout.Token,provider.PlainPort);
                 var plain=exchange.Payload;
                 var inspected=DnsWirePolicy.Inspect(query,plain);
                 ReportQuery(new {type="dns.diagnostic",layer=exchange.Transport,udpState=exchange.UdpState,resolver=provider.Name,host=inspected.Name,recordType=inspected.Type,state=DnsDiagnosticsService.Classify(inspected),durationMs=watch.ElapsedMilliseconds});
+                if (inspected.ResponseCode is not (0 or 3)) throw new IOException($"DNS RCODE {inspected.ResponseCode}");
+                if (inspected.HasAddress && DnsWirePolicy.AddressRecords(query,DnsWirePolicy.CompactAddressReply(query,plain))
+                    .Select(IPAddress.Parse).Any(DnsModePolicy.IsSinkhole)) throw new IOException("Публичный DNS вернул локальный адрес");
                 return plain;
             }
             using var request = new HttpRequestMessage(HttpMethod.Post, provider.Uri)
@@ -592,10 +654,11 @@ internal static class Program
             var wire=DnsWirePolicy.Inspect(query,payload);
             responseCode=wire.ResponseCode;
             ReportQuery(new {type="dns.diagnostic",layer="doh",resolver=provider.Name,host=wire.Name,recordType=wire.Type,state=DnsDiagnosticsService.Classify(wire),durationMs=watch.ElapsedMilliseconds});
+            if(wire.ResponseCode is not (0 or 3))throw new IOException($"DoH RCODE {wire.ResponseCode}");
             if(wire.Truncated)throw new IOException("DoH returned truncated response");
             return payload;
             }
-            catch(Exception ex) when(ex is IOException or HttpRequestException or OperationCanceledException)
+            catch(Exception ex) when(ex is IOException or HttpRequestException or OperationCanceledException or SocketException)
             {
                 if(!cancellationToken.IsCancellationRequested)ReportQuery(new {type="dns.diagnostic",layer=provider.PlainDns?"udp/tcp":"doh",resolver=provider.Name,responseCode,durationMs=watch.ElapsedMilliseconds,host=DnsWirePolicy.QuestionName(query),reason=ex is OperationCanceledException?"timeout":ex is HttpRequestException http?http.HttpRequestError.ToString():ex.GetType().Name},true);
                 throw;
